@@ -16,10 +16,10 @@ Every dependency, why it is here, and the version checked on 2026-10-22. A new d
 | github.com/lib/pq | v1.12.3 | Jet (indirect) | Array types (`pq.StringArray`) in Jet's Postgres package and generated models; its driver registers as `postgres` but keel connects through pgx |
 | github.com/caarlos0/env/v11 | v11.4.1 | config | Env parsing with prefixes, defaults and `_FILE` |
 | github.com/google/uuid | v1.6.0 | ids | UUIDv7 and v5 |
-| golang.org/x/crypto | v0.58.0 | auth/password | argon2id, bcrypt (legacy verify) |
-| golang.org/x/sync | v0.24.0 | server, connections | `errgroup`; `singleflight` for one token refresh per connection per process |
-| golang.org/x/net | v0.61.0 | auth/realm | `idna`: internationalised realm hosts to punycode |
-| golang.org/x/text | v0.43.0 | users, auth/password | `unicode/norm`: NFC for emails so both engines compare them exactly, NFKC for passwords before hashing |
+| golang.org/x/crypto | v0.60.0 | auth/password | argon2id, bcrypt (legacy verify) |
+| golang.org/x/sync | v0.25.0 | server, connections | `errgroup`; `singleflight` for one token refresh per connection per process |
+| golang.org/x/net | v0.64.0 | auth/realm | `idna`: internationalised realm hosts to punycode |
+| golang.org/x/text | v0.44.0 | users, auth/password | `unicode/norm`: NFC for emails so both engines compare them exactly, NFKC for passwords before hashing |
 | github.com/adhocore/gronx | v1.20.5 | jobs | Cron expressions for schedules (maintained; robfig/cron has had no release since 2020) |
 | golang.org/x/oauth2 | v0.37.0 | auth/oidc, oauthstate, connections (optional) | Code exchange, PKCE, token refresh |
 | github.com/bojanz/currency | v1.5.0 | money | ISO 4217 codes, exponents and locale formatting (x/text's currency formatting is not stable) |
