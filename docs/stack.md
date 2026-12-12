@@ -130,7 +130,7 @@ Outside go.mod: [Hurl](https://hurl.dev) 8.x for contract replay when porting (r
 
 | Image | Where | Why |
 | --- | --- | --- |
-| `golang:1.27.3-alpine` (by digest) | `deploy/docker/Dockerfile` build stage | The toolchain go.mod names |
+| `golang:1.27.5-alpine` (by digest) | `deploy/docker/Dockerfile` build stage | The toolchain go.mod names |
 | `gcr.io/distroless/static-debian13:nonroot` (by digest) | `deploy/docker/Dockerfile` final stage | No shell or package manager, non-root user, CA certificates and tzdata for a static binary |
 | `nginx:1.30.6-alpine` | `deploy/test` | The current stable nginx line, for the switch test |
 | `registry:3.1.2` | `deploy/test` (with `DEPLOYTEST_DOCKER=1`) | A throwaway local registry, so the `--docker` case deploys by digest |

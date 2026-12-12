@@ -2,7 +2,7 @@ module github.com/PuckxPuck/keel/tools
 
 go 1.27.0
 
-toolchain go1.27.3
+toolchain go1.27.5
 
 tool (
 	github.com/go-jet/jet/v2/cmd/jet

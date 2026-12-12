@@ -2,7 +2,7 @@ module github.com/PuckxPuck/keel
 
 go 1.27.0
 
-toolchain go1.27.3
+toolchain go1.27.5
 
 require (
 	github.com/XSAM/otelsql v0.44.0
