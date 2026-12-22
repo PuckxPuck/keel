@@ -113,7 +113,7 @@ func TestRequestID_IncomingValueOnlyFromATrustedProxyAndStrictPattern(t *testing
 }
 
 func TestCrossOrigin(t *testing.T) {
-	guard, err := httpx.CrossOrigin("https://app.example.com")
+	guard, err := httpx.CrossOrigin([]string{"https://app.example.com"}, "POST /callbacks/result")
 	require.NoError(t, err)
 	h := guard(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 
@@ -146,6 +146,17 @@ func TestCrossOrigin(t *testing.T) {
 			}
 		})
 	}
+
+	bypassed := func(path string) int {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://api.example.com"+path, nil)
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		req.Header.Set("Origin", "https://pay.example")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	assert.Equal(t, http.StatusNoContent, bypassed("/callbacks/result"), "a cross-site post to a bypassed route passes")
+	assert.Equal(t, http.StatusForbidden, bypassed("/callbacks/result/other"), "only the route itself is bypassed")
 }
 
 func TestCORS_OnlyListedOriginsGetCredentials(t *testing.T) {

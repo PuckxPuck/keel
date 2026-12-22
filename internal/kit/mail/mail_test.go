@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	htmltemplate "html/template"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,6 +41,11 @@ type fixture struct {
 
 func newFixture(t *testing.T, d *db.DB) fixture {
 	t.Helper()
+	return newFixtureWith(t, d, "")
+}
+
+func newFixtureWith(t *testing.T, d *db.DB, replyTo string) fixture {
+	t.Helper()
 	lane := fmt.Sprintf("m%d", laneSeq.Add(1))
 	cfg := jobs.Defaults()
 	cfg.Lanes = jobs.NewLanes(jobs.LaneWorkers{Name: lane, Workers: 1})
@@ -51,7 +57,7 @@ func newFixture(t *testing.T, d *db.DB) fixture {
 	rec := &mail.Recorder{}
 	svc, err := mail.New(mail.Options{
 		Queue: q, Tx: jobs.PlainTx(d), Mailer: rec, Renderer: r,
-		Config: mail.Config{From: "App <no-reply@example.test>", RetainBody: time.Hour, RetainLog: time.Hour},
+		Config: mail.Config{From: "App <no-reply@example.test>", ReplyTo: replyTo, RetainBody: time.Hour, RetainLog: time.Hour},
 	})
 	require.NoError(t, err)
 	return fixture{d: d, q: q, svc: svc, rec: rec, lane: lane}
@@ -256,4 +262,101 @@ func mustRenderer(t *testing.T) *mail.Renderer {
 	r, err := mail.NewRenderer(nil)
 	require.NoError(t, err)
 	return r
+}
+
+// Extra headers (List-Unsubscribe for promotional mail) reach the mailer as queued; one that could
+// override what the mailer sets, or break onto a second line, is refused before anything is queued.
+func TestEnqueue_HeadersReachTheMailerAndUnsafeOnesAreRefused(t *testing.T) {
+	testdb.Each(t, func(t *testing.T, e *testdb.Engine) {
+		t.Parallel()
+		f := newFixture(t, e.DB())
+		headers := []mail.Header{
+			{Name: "List-Unsubscribe", Value: "<https://x.test/unsubscribe?token=abc>"},
+			{Name: "List-Unsubscribe-Post", Value: "List-Unsubscribe=One-Click"},
+		}
+		id, _ := f.enqueue(t, mail.Email{To: []string{"ed@example.test"}, Template: "verify", Data: map[string]string{"Name": "Ed", "Link": "https://x.test/v"}, Headers: headers})
+		f.runUntil(t, id, "done")
+		sent := f.rec.Messages()
+		require.Len(t, sent, 1)
+		assert.Equal(t, headers, sent[0].Headers)
+
+		for name, h := range map[string]mail.Header{
+			"line break":     {Name: "List-Unsubscribe", Value: "<https://x.test>\r\nBcc: someone@example.test"},
+			"reserved":       {Name: "From", Value: "attacker@example.test"},
+			"reserved case":  {Name: "bcc", Value: "attacker@example.test"},
+			"content header": {Name: "Content-Type", Value: "text/plain"},
+			"bad name":       {Name: "X Bad", Value: "1"},
+			"empty":          {Name: "X-Empty", Value: ""},
+		} {
+			err := db.InTx(t.Context(), f.d, func(ctx context.Context, tx db.Tx[db.Plain]) error {
+				_, err := f.svc.Enqueue(ctx, tx, mail.Email{To: []string{"ed@example.test"}, Template: "verify", Data: map[string]string{"Name": "Ed", "Link": "https://x.test/v"}, Headers: []mail.Header{h}})
+				return err
+			})
+			assert.ErrorIs(t, err, mail.ErrInvalid, name)
+		}
+	})
+}
+
+func TestSend_ReplyToFromConfigUnlessTheMessageSetsItsOwn(t *testing.T) {
+	testdb.Each(t, func(t *testing.T, e *testdb.Engine) {
+		t.Parallel()
+		verify := mail.Email{To: []string{"ed@example.test"}, Template: "verify", Data: map[string]string{"Name": "Ed", "Link": "https://x.test/v"}}
+
+		with := newFixtureWith(t, e.DB(), "Reservations <reservation@example.test>")
+		id, _ := with.enqueue(t, verify)
+		with.runUntil(t, id, "done")
+		sent := with.rec.Messages()
+		require.Len(t, sent, 1)
+		assert.Equal(t, `"Reservations" <reservation@example.test>`, sent[0].ReplyTo)
+
+		own := verify
+		own.Headers = []mail.Header{{Name: "reply-to", Value: "<other@example.test>"}}
+		id, _ = with.enqueue(t, own)
+		with.runUntil(t, id, "done")
+		sent = with.rec.Messages()
+		require.Len(t, sent, 2)
+		assert.Empty(t, sent[1].ReplyTo)
+		assert.Equal(t, own.Headers, sent[1].Headers)
+
+		without := newFixture(t, e.DB())
+		id, _ = without.enqueue(t, verify)
+		without.runUntil(t, id, "done")
+		sent = without.rec.Messages()
+		require.Len(t, sent, 1)
+		assert.Empty(t, sent[0].ReplyTo)
+	})
+}
+
+func TestConfig_ReplyToMustBeAnAddress(t *testing.T) {
+	base := mail.Config{Driver: mail.DriverLog, From: "a@example.test", RetainBody: time.Hour, RetainLog: time.Hour}
+	for reply, ok := range map[string]bool{
+		"":                                      true,
+		"reservation@example.test":              true,
+		"Desk <desk@example.test>":              true,
+		"not an address":                        false,
+		"a@example.test, b@example.test":        false,
+		"a@example.test\r\nBcc: v@example.test": false,
+	} {
+		cfg := base
+		cfg.ReplyTo = reply
+		assert.Equal(t, ok, cfg.Validate(false) == nil, "%q", reply)
+	}
+}
+
+func TestRenderer_FuncsReachTextAndHTML(t *testing.T) {
+	app := fstest.MapFS{
+		"layout.html": {Data: []byte(`<p style="{{style}}">{{template "content" .}}</p>`)},
+		"note.txt":    {Data: []byte(`{{define "subject"}}Note{{end}}{{define "content"}}{{site "/terms"}}{{end}}`)},
+		"note.html":   {Data: []byte(`{{define "content"}}<a href="{{site "/terms"}}">{{.Name}}</a>{{end}}`)},
+	}
+	funcs := map[string]any{
+		"site":  func(path string) string { return "https://x.test" + path },
+		"style": func() htmltemplate.CSS { return "color:#000" },
+	}
+	r, err := mail.NewRenderer(app, mail.WithFuncs(funcs))
+	require.NoError(t, err)
+	out, err := r.Render("note", map[string]string{"Name": "<i>Ann</i>"})
+	require.NoError(t, err)
+	assert.Equal(t, "https://x.test/terms\n", out.Text)
+	assert.Equal(t, `<p style="color:#000"><a href="https://x.test/terms">&lt;i&gt;Ann&lt;/i&gt;</a></p>`, out.HTML)
 }

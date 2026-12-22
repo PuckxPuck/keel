@@ -15,10 +15,19 @@ import (
 type Message struct {
 	MessageID string
 	From      string
-	To        []string
-	Subject   string
-	Text      string
-	HTML      string
+	// ReplyTo is where a reply goes; empty sets no Reply-To header.
+	ReplyTo string
+	To      []string
+	Subject string
+	Text    string
+	HTML    string
+	Headers []Header
+}
+
+// Header is an extra message header such as List-Unsubscribe. The value is printable ASCII on one line.
+type Header struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
 }
 
 // Mailer hands a message to a server. An error wrapped with NotSent means the server certainly did not
@@ -71,7 +80,7 @@ func (r *Recorder) Send(_ context.Context, m Message) error {
 			return err
 		}
 	}
-	m.To = slices.Clone(m.To)
+	m.To, m.Headers = slices.Clone(m.To), slices.Clone(m.Headers)
 	r.sent = append(r.sent, m)
 	return nil
 }

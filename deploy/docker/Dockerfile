@@ -3,7 +3,7 @@
 # BUILD_TIME is required: job schedules change only for a build at least as new as the one that wrote them.
 # No HEALTHCHECK: the image has no shell or curl, so the orchestrator probes /readyz and /livez.
 # The build stage runs on the builder's platform and cross-compiles, so multi-arch builds need no emulation.
-FROM --platform=$BUILDPLATFORM golang:1.27.3-alpine@sha256:b8c9b82affbbb82a020bbcf998dad2ba9516944ac7e883524642a481a9505e9c AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
@@ -22,7 +22,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     -X github.com/PuckxPuck/keel/internal/kit/buildinfo.buildTime=${BUILD_TIME}" \
     ./cmd/app
 
-FROM gcr.io/distroless/static-debian13:nonroot@sha256:d62067879de890a1def9da0e7766b7d20810a5e5555cef8506b752437d7a3e88
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 COPY --from=build /out/app /app
 USER nonroot:nonroot
 ENV APP_HTTP_ADDR=0.0.0.0:8080

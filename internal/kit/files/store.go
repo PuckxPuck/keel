@@ -53,6 +53,32 @@ func loadFile(ctx context.Context, tx db.Transaction, id ID, lock bool) (File, e
 	return f, rows.Err()
 }
 
+// loadFiles loads the rows that exist among ids in one query.
+func loadFiles(ctx context.Context, tx db.Transaction, ids []ID) (map[ID]File, error) {
+	out := make(map[ID]File, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	q := "SELECT " + fileColumns + " FROM files WHERE id IN (" + placeholders(len(ids)) + ")"
+	rows, err := tx.Q().QueryContext(ctx, db.Rebind(tx.Dialect(), q), args...)
+	if err != nil {
+		return nil, fmt.Errorf("files: load many: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		f, err := scanFile(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[f.ID] = f
+	}
+	return out, rows.Err()
+}
+
 func scanFile(rows *sql.Rows) (File, error) {
 	var f File
 	var state, visibility string

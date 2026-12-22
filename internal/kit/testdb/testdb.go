@@ -70,7 +70,12 @@ type Engine struct {
 	// all is every migration of the dialect; package databases leave the tenancy part out.
 	all fs.FS
 	// names are the databases Isolated made, by pool, for Owner.
-	names   sync.Map
+	names sync.Map
+	// idle holds emptied databases that Isolated hands out again on servers that recycle.
+	idle struct {
+		sync.Mutex
+		names []string
+	}
 	tenancy struct {
 		once     sync.Once
 		template string
@@ -83,12 +88,14 @@ func (e *Engine) Dialect() db.Dialect { return e.srv.dialect() }
 // DB is the package database, shared by the package's tests; isolate by unique data.
 func (e *Engine) DB() *db.DB { return e.pkg }
 
-// Isolated returns a fresh database cloned from the template, dropped when t ends.
+// Isolated returns a database holding the template's tables and rows and nothing else, for t alone. It is
+// a fresh clone, or on a server that recycles a database an earlier test emptied; either way it is gone
+// or emptied again when t ends.
 func (e *Engine) Isolated(t testing.TB) *db.DB {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), setupTimeout)
 	defer cancel()
-	d, name, err := e.clone(ctx)
+	d, name, err := e.acquire(ctx)
 	if err != nil {
 		t.Fatalf("testdb: isolated database: %v", err)
 	}
@@ -97,12 +104,54 @@ func (e *Engine) Isolated(t testing.TB) *db.DB {
 		ctx, cancel := context.WithTimeout(context.Background(), setupTimeout)
 		defer cancel()
 		e.names.Delete(d)
-		_ = d.Close() // a close error leaves only a connection to the dropped database
+		_ = d.Close() // a close error leaves only a connection to the database that is emptied or dropped
+		if e.release(ctx, name) {
+			return
+		}
 		if err := e.srv.drop(ctx, name); err != nil {
 			t.Errorf("testdb: drop %s: %v", name, err)
 		}
 	})
 	return d
+}
+
+// recycler is a server where emptying a cloned database costs far less than cloning and dropping one
+// (MySQL: DDL and grants for every table), so Isolated reuses databases.
+type recycler interface {
+	// reset leaves the database with the template's tables and rows, or fails if its tables differ.
+	reset(ctx context.Context, template, name string) error
+	reconnect(ctx context.Context, name string) (*db.DB, error)
+}
+
+func (e *Engine) acquire(ctx context.Context) (*db.DB, string, error) {
+	if r, ok := e.srv.(recycler); ok {
+		e.idle.Lock()
+		var name string
+		if n := len(e.idle.names); n > 0 {
+			name, e.idle.names = e.idle.names[n-1], e.idle.names[:n-1]
+		}
+		e.idle.Unlock()
+		if name != "" {
+			d, err := r.reconnect(ctx, name)
+			if err == nil {
+				return d, name, nil
+			}
+			_ = e.srv.drop(ctx, name) // the clone below replaces it
+		}
+	}
+	return e.clone(ctx)
+}
+
+// release empties the database for the next Isolated and reports whether it kept it.
+func (e *Engine) release(ctx context.Context, name string) bool {
+	r, ok := e.srv.(recycler)
+	if !ok || r.reset(ctx, e.template, name) != nil {
+		return false
+	}
+	e.idle.Lock()
+	e.idle.names = append(e.idle.names, name)
+	e.idle.Unlock()
+	return true
 }
 
 // Owner connects to d's database (the package database, or one from Isolated) as the role that runs
@@ -231,6 +280,11 @@ func teardown() {
 	ctx, cancel := context.WithTimeout(context.Background(), setupTimeout)
 	defer cancel()
 	for _, e := range engines {
+		for _, name := range e.idle.names {
+			if err := e.srv.drop(ctx, name); err != nil {
+				fmt.Fprintf(os.Stderr, "testdb: drop %s: %v\n", name, err)
+			}
+		}
 		if e.pkg != nil {
 			_ = e.pkg.Close() // the database is dropped next
 			if err := e.srv.drop(ctx, e.pkgName); err != nil {

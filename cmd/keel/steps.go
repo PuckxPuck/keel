@@ -49,10 +49,17 @@ func vulnSteps() []step {
 	return []step{{name: "govulncheck", args: goTool("govulncheck", "./...")}}
 }
 
-func testSteps(pkg, run string) []step {
+// testTimeoutEnv sets the go test package timeout for `keel check` and `keel test`; --timeout wins.
+const testTimeoutEnv = "KEEL_TEST_TIMEOUT"
+
+// testSteps leaves the timeout to go test (10m, or GOFLAGS) unless one is given.
+func testSteps(pkg, run, timeout string) []step {
 	args := []string{"test", "-race"}
 	if run != "" {
 		args = append(args, "-run", run)
+	}
+	if timeout != "" {
+		args = append(args, "-timeout", timeout)
 	}
 	return []step{{name: "test " + strings.TrimSpace(pkg), args: append(args, pkg), race: true}}
 }
@@ -67,7 +74,7 @@ func apiCompatSteps() []step {
 
 func checkSteps() []step {
 	var steps []step
-	for _, group := range [][]step{tidySteps(), lintSteps(), vulnSteps(), genCheckSteps(), apiCompatSteps(), testSteps("./...", "")} {
+	for _, group := range [][]step{tidySteps(), lintSteps(), vulnSteps(), genCheckSteps(), apiCompatSteps(), testSteps("./...", "", os.Getenv(testTimeoutEnv))} {
 		steps = append(steps, group...)
 	}
 	return steps
@@ -134,6 +141,7 @@ func testFlags(fs *flag.FlagSet) {
 	fs.String("pkg", "./...", "package pattern to test")
 	fs.String("run", "", "run only tests matching this regular expression")
 	fs.String("engine", "", "test against one database engine only: postgres or mysql")
+	fs.String("timeout", os.Getenv(testTimeoutEnv), "go test timeout per package, such as 30m (default $"+testTimeoutEnv+", else go test's 10m)")
 }
 
 func runTest(ctx context.Context, fs *flag.FlagSet, _ []string) error {
@@ -141,7 +149,7 @@ func runTest(ctx context.Context, fs *flag.FlagSet, _ []string) error {
 	if only != "" && only != "postgres" && only != "mysql" {
 		return fmt.Errorf("--engine must be postgres or mysql, got %q", only)
 	}
-	steps, err := withTestDatabases(ctx, fs.Output(), only, testSteps(fs.Lookup("pkg").Value.String(), fs.Lookup("run").Value.String()))
+	steps, err := withTestDatabases(ctx, fs.Output(), only, testSteps(fs.Lookup("pkg").Value.String(), fs.Lookup("run").Value.String(), fs.Lookup("timeout").Value.String()))
 	if err != nil {
 		return err
 	}

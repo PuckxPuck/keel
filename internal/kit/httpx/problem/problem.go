@@ -18,7 +18,11 @@ const (
 	CodeTooLarge         = "too_large"
 	CodeInvalidJSON      = "invalid_json"
 	CodeUnavailable      = "unavailable"
+	CodeClientClosed     = "client_closed_request"
 )
+
+// StatusClientClosedRequest is the de-facto status (nginx) for a client that left before the answer.
+const StatusClientClosedRequest = 499
 
 const genericInternalDetail = "internal error"
 
@@ -42,7 +46,14 @@ type Problem struct { //nolint:errname // named for RFC 9457 problem details, an
 }
 
 func New(status int, code, detail string) *Problem {
-	return &Problem{Type: "about:blank", Title: http.StatusText(status), Status: status, Code: code, Detail: detail}
+	return &Problem{Type: "about:blank", Title: statusTitle(status), Status: status, Code: code, Detail: detail}
+}
+
+func statusTitle(status int) string {
+	if status == StatusClientClosedRequest {
+		return "Client Closed Request"
+	}
+	return http.StatusText(status)
 }
 
 func Internal() *Problem {

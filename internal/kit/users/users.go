@@ -35,15 +35,15 @@ func (s Status) Valid() bool {
 }
 
 type User struct {
-	ID     ID     `json:"id"`
-	Email  string `json:"email"`
-	Name   string `json:"name"`
-	Status Status `json:"status"`
+	ID     ID     `json:"id" alias:"users.id"`
+	Email  string `json:"email" alias:"users.email"`
+	Name   string `json:"name" alias:"users.name"`
+	Status Status `json:"status" alias:"users.status"`
 	// EmailVerifiedAt is when the user first proved the address (an invite or a verification link).
-	EmailVerifiedAt *time.Time `json:"emailVerifiedAt"`
-	CreatedAt       time.Time  `json:"createdAt"`
-	UpdatedAt       time.Time  `json:"updatedAt"`
-	Version         int        `json:"version"`
+	EmailVerifiedAt *time.Time `json:"emailVerifiedAt" alias:"users.email_verified_at"`
+	CreatedAt       time.Time  `json:"createdAt" alias:"users.created_at"`
+	UpdatedAt       time.Time  `json:"updatedAt" alias:"users.updated_at"`
+	Version         int        `json:"version" alias:"users.version"`
 }
 
 var (
@@ -59,7 +59,8 @@ const (
 )
 
 // NormaliseEmail trims, lower-cases and NFC-normalises an address and checks its basic shape; delivery
-// proves the rest. Stored addresses are normalised, so lookups compare exactly on both engines.
+// proves the rest. Stored addresses are normalised, so lookups compare exactly on both engines. Only a bare
+// address passes: a display name or a list would carry the sender's own text into mail we send.
 func NormaliseEmail(raw string) (string, error) {
 	if !utf8.ValidString(raw) {
 		return "", ErrInvalidEmail
@@ -74,6 +75,8 @@ func NormaliseEmail(raw string) (string, error) {
 	case strings.IndexFunc(email, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0:
 		return "", ErrInvalidEmail
 	case !strings.Contains(domain, ".") || strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, "."):
+		return "", ErrInvalidEmail
+	case strings.ContainsAny(email, `<>()[],:;"\`):
 		return "", ErrInvalidEmail
 	}
 	return email, nil

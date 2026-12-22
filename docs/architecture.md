@@ -190,6 +190,6 @@ Fast by construction, then measured.
 - Huma builds schemas and validators once at startup; Jet builds SQL from typed values; no ORM hydration.
 - One round trip per query, no N+1 (children loaded with one `IN` query), keyset pagination with a bounded `limit`.
 - The principal is cached for 5 s; sessions touch the database at most once a minute.
-- Hot paths have benchmarks (the memory rate limiter, keyset cursors, the list envelope); `keel bench` (on demand and nightly) compares against a saved baseline (nightly: the last passing run on main) and flags a regression above 10 percent.
+- Hot paths have benchmarks (the memory rate limiter, keyset cursors, the list envelope); `keel bench` (on demand and weekly) compares against a saved baseline (weekly: the last passing run on main) and flags a regression above 10 percent.
 - Budgets an app starts from: p95 under 50 ms for a simple read and under 150 ms for a write at the database's normal latency; memory per idle instance under 64 MiB; startup under one second.
 - Load testing is part of release readiness for an app (it adds a k6 or vegeta script, for example under `deploy/load/`), not of keel itself.

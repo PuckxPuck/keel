@@ -55,19 +55,21 @@ func (l *Limiter) Define(class string, r Rule) {
 }
 
 // Defaults are the default classes with the configured rates; the auth and webhook classes key by
-// address because their callers are not signed in yet.
+// address because their callers are not signed in yet, and so do the public classes.
 func Defaults(cfg Config, principals rbac.Principals) map[string]Rule {
 	byPrincipal := ByPrincipal(principals)
 	return map[string]Rule{
-		ClassPreAuth:   {Key: ByAddress, Rate: cfg.PreAuth},
-		ClassAuth:      {Key: ByAddress, Rate: cfg.Auth},
-		ClassAPIRead:   {Key: byPrincipal, Rate: cfg.APIRead},
-		ClassAPIWrite:  {Key: byPrincipal, Rate: cfg.APIWrite},
-		ClassHeavy:     {Key: byPrincipal, Rate: cfg.Heavy},
-		ClassWebhook:   {Key: ByAddress, Rate: cfg.Webhook},
-		ClassHealth:    {Key: ByAddress, Rate: cfg.Health, Skip: httpx.LocalProbe},
-		ClassAPIKey:    {Key: byPrincipal, Rate: cfg.APIKey},
-		ClassAPITenant: {Key: ByTenant, Rate: cfg.APITenant},
+		ClassPreAuth:     {Key: ByAddress, Rate: cfg.PreAuth},
+		ClassAuth:        {Key: ByAddress, Rate: cfg.Auth},
+		ClassAPIRead:     {Key: byPrincipal, Rate: cfg.APIRead},
+		ClassAPIWrite:    {Key: byPrincipal, Rate: cfg.APIWrite},
+		ClassHeavy:       {Key: byPrincipal, Rate: cfg.Heavy},
+		ClassWebhook:     {Key: ByAddress, Rate: cfg.Webhook},
+		ClassHealth:      {Key: ByAddress, Rate: cfg.Health, Skip: httpx.LocalProbe},
+		ClassPublic:      {Key: ByAddress, Rate: cfg.Public},
+		ClassPublicWrite: {Key: ByAddress, Rate: cfg.PublicWrite},
+		ClassAPIKey:      {Key: byPrincipal, Rate: cfg.APIKey},
+		ClassAPITenant:   {Key: ByTenant, Rate: cfg.APITenant},
 	}
 }
 

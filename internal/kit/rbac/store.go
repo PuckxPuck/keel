@@ -3,15 +3,20 @@ package rbac
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 
+	"github.com/go-jet/jet/v2/mysql"
+	"github.com/go-jet/jet/v2/postgres"
+	"github.com/go-jet/jet/v2/qrm"
 	"github.com/google/uuid"
 
 	"github.com/PuckxPuck/keel/internal/kit/db"
 	"github.com/PuckxPuck/keel/internal/kit/ids"
 	"github.com/PuckxPuck/keel/internal/kit/logx"
+	"github.com/PuckxPuck/keel/internal/kit/paging"
 	"github.com/PuckxPuck/keel/internal/kit/users"
 )
 
@@ -67,6 +72,11 @@ func insertPermissions(ctx context.Context, tx db.Transaction, id RoleID, perms 
 
 func RoleByCode(ctx context.Context, tx db.Transaction, realm, code string) (Role, error) {
 	return oneRole(ctx, tx, selectRole+"WHERE realm = ? AND code = ?", realm, code)
+}
+
+// RoleIn reads a role of realm with its permissions; a role of another realm is ErrRoleNotFound.
+func RoleIn(ctx context.Context, tx db.Transaction, realm string, id RoleID) (Role, error) {
+	return oneRole(ctx, tx, selectRole+"WHERE id = ? AND realm = ?", id, realm)
 }
 
 // roleForUpdate reads the role as it is now and locks it until tx ends.
@@ -393,4 +403,163 @@ func HoldsAnyRole(ctx context.Context, tx db.Transaction, realm string, user use
 		WHERE ur.user_id = ? AND r.realm = ? LIMIT 1`)
 	held, err := scanIDs[roleTag](ctx, tx, q, user, realm)
 	return len(held) > 0, err
+}
+
+var (
+	colRoleID, colRoleRealm, colRoleCode = postgres.StringColumn("id"), postgres.StringColumn("realm"), postgres.StringColumn("code")
+	colRoleName, colRoleBuiltin          = postgres.StringColumn("name"), postgres.BoolColumn("builtin")
+	colRoleVersion                       = postgres.IntegerColumn("version")
+	colRoleCreatedAt, colRoleUpdatedAt   = postgres.TimestampzColumn("created_at"), postgres.TimestampzColumn("updated_at")
+	roleCols                             = []postgres.Column{colRoleID, colRoleRealm, colRoleCode, colRoleName, colRoleBuiltin, colRoleVersion, colRoleCreatedAt, colRoleUpdatedAt}
+	pgRoles, myRoles                     = postgres.NewTable("", "roles", "", roleCols...), mysql.NewTable("", "roles", "", roleCols...)
+
+	colPermRole, colPerm = postgres.StringColumn("role_id"), postgres.StringColumn("permission")
+	permCols             = []postgres.Column{colPermRole, colPerm}
+	pgPerms, myPerms     = postgres.NewTable("", "role_permissions", "", permCols...), mysql.NewTable("", "role_permissions", "", permCols...)
+
+	colGrantUser, colGrantRole           = postgres.StringColumn("user_id"), postgres.StringColumn("role_id")
+	colGrantScopeType, colGrantScopeID   = postgres.StringColumn("scope_type"), postgres.StringColumn("scope_id")
+	grantCols                            = []postgres.Column{colGrantUser, colGrantRole, colGrantScopeType, colGrantScopeID}
+	pgGrants, myGrants                   = postgres.NewTable("", "user_roles", "", grantCols...), mysql.NewTable("", "user_roles", "", grantCols...)
+	colHeldID, colHeldRealm, colHeldCode = postgres.StringColumn("id"), postgres.StringColumn("realm"), postgres.StringColumn("code")
+	colHeldName                          = postgres.StringColumn("name")
+	heldRoleCols                         = []postgres.Column{colHeldID, colHeldRealm, colHeldCode, colHeldName}
+	pgHeldRoles, myHeldRoles             = postgres.NewTable("", "roles", "", heldRoleCols...), mysql.NewTable("", "roles", "", heldRoleCols...)
+)
+
+// RoleSorts are the orders ListRoles supports. A realm has a handful of roles, so the sorts need no
+// index of their own.
+var RoleSorts = paging.Sorts[Role]{
+	"name": {{Column: colRoleName, Value: func(r Role) any { return r.Name }}, {Column: colRoleID, Value: func(r Role) any { return r.ID }}},
+	"code": {{Column: colRoleCode, Value: func(r Role) any { return r.Code }}, {Column: colRoleID, Value: func(r Role) any { return r.ID }}},
+}
+
+type roleRow struct {
+	ID        RoleID    `alias:"roles.id"`
+	Realm     string    `alias:"roles.realm"`
+	Code      string    `alias:"roles.code"`
+	Name      string    `alias:"roles.name"`
+	Builtin   bool      `alias:"roles.builtin"`
+	Version   int       `alias:"roles.version"`
+	CreatedAt time.Time `alias:"roles.created_at"`
+	UpdatedAt time.Time `alias:"roles.updated_at"`
+}
+
+// bound is a raw bound value: postgres.String would add a cast MySQL cannot parse.
+func bound(name string, v any) postgres.StringExpression {
+	return postgres.StringExp(postgres.Raw(name, postgres.RawArgs{name: v}))
+}
+
+// ofTenant keeps an operator transaction, which row-level security does not narrow, to the context's tenant.
+func ofTenant(ctx context.Context, tx db.Transaction, table string) postgres.BoolExpression {
+	tenant, ok := db.TenantOf(ctx)
+	if !ok || !tx.Tenancy() {
+		return postgres.RawBool("TRUE")
+	}
+	return postgres.RawBool(table+".tenant_id = #tenant", postgres.RawArgs{"#tenant": tenant})
+}
+
+func projectionOf(cols []postgres.Column) (postgres.Projection, []postgres.Projection) {
+	out := make([]postgres.Projection, len(cols))
+	for i, c := range cols {
+		out[i] = c
+	}
+	return out[0], out[1:]
+}
+
+// ListRoles reads up to limit+1 roles of realm after (a paging.Keyset condition), with their
+// permissions, for paging.Trim. Under tenancy with a tenant in the context it lists that tenant's roles.
+func ListRoles(ctx context.Context, tx db.Transaction, realm string, after postgres.BoolExpression, sort paging.Sort[Role], limit int) ([]Role, error) {
+	where := colRoleRealm.EQ(bound("#realm", realm)).AND(ofTenant(ctx, tx, "roles")).AND(after)
+	first, rest := projectionOf(roleCols)
+	var rows []roleRow
+	var err error
+	switch tx.Dialect() {
+	case db.Postgres:
+		err = postgres.SELECT(first, rest...).FROM(pgRoles).WHERE(where).ORDER_BY(sort.OrderBy()...).LIMIT(int64(limit+1)).QueryContext(ctx, tx.Q(), &rows)
+	case db.MySQL:
+		err = mysql.SELECT(first, rest...).FROM(myRoles).WHERE(where).ORDER_BY(sort.OrderBy()...).LIMIT(int64(limit+1)).QueryContext(ctx, tx.Q(), &rows)
+	}
+	if err != nil && !errors.Is(err, qrm.ErrNoRows) {
+		return nil, fmt.Errorf("list roles: %w", err)
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	roles := make([]Role, len(rows))
+	in := make([]postgres.Expression, len(rows))
+	for i, r := range rows {
+		roles[i] = Role{
+			ID: r.ID, Realm: r.Realm, Code: r.Code, Name: r.Name, Builtin: r.Builtin, Version: r.Version,
+			Permissions: []Code{}, CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC(),
+		}
+		in[i] = r.ID.Param()
+	}
+	var perms []struct {
+		RoleID     RoleID `alias:"role_permissions.role_id"`
+		Permission string `alias:"role_permissions.permission"`
+	}
+	first, rest = projectionOf(permCols)
+	where = colPermRole.IN(in...)
+	order := []postgres.OrderByClause{colPermRole.ASC(), colPerm.ASC()}
+	switch tx.Dialect() {
+	case db.Postgres:
+		err = postgres.SELECT(first, rest...).FROM(pgPerms).WHERE(where).ORDER_BY(order...).QueryContext(ctx, tx.Q(), &perms)
+	case db.MySQL:
+		err = mysql.SELECT(first, rest...).FROM(myPerms).WHERE(where).ORDER_BY(order...).QueryContext(ctx, tx.Q(), &perms)
+	}
+	if err != nil && !errors.Is(err, qrm.ErrNoRows) {
+		return nil, fmt.Errorf("list role permissions: %w", err)
+	}
+	for _, p := range perms {
+		i := slices.IndexFunc(roles, func(r Role) bool { return r.ID == p.RoleID })
+		if i >= 0 {
+			roles[i].Permissions = append(roles[i].Permissions, Code(p.Permission))
+		}
+	}
+	return roles, nil
+}
+
+// RolesOfUsers lists the roles each of the users holds in realm, by code, in one query; a user who
+// holds none is left out of the map.
+func RolesOfUsers(ctx context.Context, tx db.Transaction, realm string, ids []users.ID) (map[users.ID][]HeldRole, error) {
+	out := map[users.ID][]HeldRole{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	in := make([]postgres.Expression, len(ids))
+	for i, id := range ids {
+		in[i] = id.Param()
+	}
+	cols := []postgres.Projection{colGrantUser, colGrantScopeType, colGrantScopeID, colHeldID, colHeldCode, colHeldName}
+	where := colGrantUser.IN(in...).AND(colHeldRealm.EQ(bound("#realm", realm))).AND(ofTenant(ctx, tx, "user_roles"))
+	order := []postgres.OrderByClause{colGrantUser.ASC(), colHeldCode.ASC(), colGrantScopeType.ASC(), colGrantScopeID.ASC()}
+	var rows []struct {
+		UserID    users.ID   `alias:"user_roles.user_id"`
+		ScopeType *string    `alias:"user_roles.scope_type"`
+		ScopeID   *uuid.UUID `alias:"user_roles.scope_id"`
+		RoleID    RoleID     `alias:"roles.id"`
+		Code      string     `alias:"roles.code"`
+		Name      string     `alias:"roles.name"`
+	}
+	var err error
+	switch tx.Dialect() {
+	case db.Postgres:
+		err = postgres.SELECT(cols[0], cols[1:]...).FROM(pgGrants.INNER_JOIN(pgHeldRoles, colHeldID.EQ(colGrantRole))).
+			WHERE(where).ORDER_BY(order...).QueryContext(ctx, tx.Q(), &rows)
+	case db.MySQL:
+		err = mysql.SELECT(cols[0], cols[1:]...).FROM(myGrants.INNER_JOIN(myHeldRoles, colHeldID.EQ(colGrantRole))).
+			WHERE(where).ORDER_BY(order...).QueryContext(ctx, tx.Q(), &rows)
+	}
+	if err != nil && !errors.Is(err, qrm.ErrNoRows) {
+		return nil, fmt.Errorf("load roles of users: %w", err)
+	}
+	for _, r := range rows {
+		h := HeldRole{RoleID: r.RoleID, Code: r.Code, Name: r.Name}
+		if r.ScopeType != nil && r.ScopeID != nil {
+			h.Scope = &Scope{Type: *r.ScopeType, ID: *r.ScopeID}
+		}
+		out[r.UserID] = append(out[r.UserID], h)
+	}
+	return out, nil
 }

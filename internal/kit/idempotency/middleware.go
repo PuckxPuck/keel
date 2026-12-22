@@ -171,11 +171,12 @@ func (g guard) run(ctx huma.Context, next func(huma.Context), s scope, hash, bod
 	st.send(true)
 }
 
-// saveOutcome records the answer, or marks it unknown for a 5xx. A failure leaves the claim in progress,
+// saveOutcome records the answer, or marks it unknown for a 5xx and for a request the client abandoned,
+// which may have committed. A failure leaves the claim in progress,
 // which becomes unknown after its lease: never released, so a retry cannot run the change again.
 func saveOutcome(ctx context.Context, store *Store, id idemID, status int, headers map[string]string, body []byte, stored bool) {
 	var err error
-	if status >= http.StatusOK && status < http.StatusInternalServerError {
+	if status >= http.StatusOK && status < http.StatusInternalServerError && status != problem.StatusClientClosedRequest {
 		err = store.finish(ctx, id, status, headers, body, stored)
 	} else {
 		err = store.markUnknown(ctx, id)

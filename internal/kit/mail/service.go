@@ -39,6 +39,8 @@ type Email struct {
 	Data     any
 	// Sensitive clears the stored body as soon as the server accepts it (links that carry a token).
 	Sensitive bool
+	// Headers are added to the message; the ones the mailer sets itself are refused.
+	Headers []Header
 }
 
 type Options struct {
@@ -56,6 +58,7 @@ type Service struct {
 	mailer   Mailer
 	renderer *Renderer
 	from     string
+	replyTo  string
 	domain   string
 	retain   time.Duration
 }
@@ -77,6 +80,13 @@ func New(o Options) (*Service, error) {
 	}
 	_, domain, _ := strings.Cut(from.Address, "@")
 	s := &Service{q: o.Queue, tx: o.Tx, mailer: o.Mailer, renderer: o.Renderer, from: from.String(), domain: domain, retain: o.Config.RetainLog}
+	if o.Config.ReplyTo != "" {
+		replyTo, err := mail.ParseAddress(o.Config.ReplyTo)
+		if err != nil {
+			return nil, errors.New("mail: reply-to must be a valid address")
+		}
+		s.replyTo = replyTo.String()
+	}
 	// Global: a sign-in link may go to a user who has no tenant yet.
 	o.Queue.Handle(KindSend, jobs.Typed(s.send), jobs.RetainPayload(o.Config.RetainBody), jobs.Timeout(2*time.Minute), jobs.Global())
 	o.Queue.Handle(kindPrune, func(ctx context.Context, _ jobs.Job) error { return s.prune(ctx) }, jobs.Global())
@@ -91,6 +101,7 @@ type payload struct {
 	Text      string   `json:"text"`
 	HTML      string   `json:"html,omitempty"`
 	Sensitive bool     `json:"sensitive,omitempty"`
+	Headers   []Header `json:"headers,omitempty"`
 }
 
 // Enqueue renders e and queues it in tx with a Message-ID fixed for every attempt.
@@ -106,11 +117,17 @@ func (s *Service) Enqueue(ctx context.Context, tx db.Transaction, e Email) (jobs
 		}
 		to[i] = a.String()
 	}
+	if err := checkHeaders(e.Headers); err != nil {
+		return jobs.ID{}, err
+	}
 	r, err := s.renderer.Render(e.Template, e.Data)
 	if err != nil {
 		return jobs.ID{}, err
 	}
-	p := payload{MessageID: ids.New().String() + "@" + s.domain, To: to, Subject: r.Subject, Text: r.Text, HTML: r.HTML, Sensitive: e.Sensitive}
+	p := payload{
+		MessageID: ids.New().String() + "@" + s.domain, To: to, Subject: r.Subject, Text: r.Text, HTML: r.HTML, Sensitive: e.Sensitive,
+		Headers: e.Headers,
+	}
 	id, err := s.q.Enqueue(ctx, tx, KindSend, p)
 	if err != nil {
 		return jobs.ID{}, err
@@ -153,7 +170,11 @@ func (s *Service) send(ctx context.Context, job jobs.Job, p payload) error {
 	}
 	seq++
 
-	sendErr := s.mailer.Send(ctx, Message{MessageID: p.MessageID, From: s.from, To: p.To, Subject: p.Subject, Text: p.Text, HTML: p.HTML})
+	m := Message{MessageID: p.MessageID, From: s.from, ReplyTo: s.replyTo, To: p.To, Subject: p.Subject, Text: p.Text, HTML: p.HTML, Headers: p.Headers}
+	if hasHeader(p.Headers, "Reply-To") {
+		m.ReplyTo = ""
+	}
+	sendErr := s.mailer.Send(ctx, m)
 	refused, temporary := notSent(sendErr)
 	status := OutboxSent
 	switch {

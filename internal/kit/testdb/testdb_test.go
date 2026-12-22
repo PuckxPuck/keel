@@ -32,6 +32,26 @@ func TestIsolated_IsMigratedAndSeparate(t *testing.T) {
 	})
 }
 
+// A database Isolated hands out after an earlier test used it holds none of that test's rows.
+func TestIsolated_NeverCarriesRowsFromAnEarlierTest(t *testing.T) {
+	testdb.Each(t, func(t *testing.T, e *testdb.Engine) {
+		insert := map[db.Dialect]string{
+			db.Postgres: "INSERT INTO locks (name) VALUES ($1)",
+			db.MySQL:    "INSERT INTO locks (name) VALUES (?)",
+		}[e.Dialect()]
+		for range 3 {
+			t.Run("test", func(t *testing.T) {
+				d := e.Isolated(t)
+				var n int
+				require.NoError(t, d.SQL().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM locks").Scan(&n))
+				require.Zero(t, n, "the rows of an earlier test are gone")
+				_, err := d.SQL().ExecContext(t.Context(), insert, "testdb:left-behind")
+				require.NoError(t, err)
+			})
+		}
+	})
+}
+
 func TestPostgres_ConnectsAsTheAppRole(t *testing.T) {
 	testdb.Each(t, func(t *testing.T, e *testdb.Engine) {
 		if e.Dialect() != db.Postgres {
@@ -61,5 +81,17 @@ func TestMySQL_ConnectsWithTheAppUsersGrants(t *testing.T) {
 		require.ErrorContains(t, err, "denied", "the audit log is append-only")
 		_, err = d.SQL().ExecContext(t.Context(), "CREATE TABLE testdb_extra (id int)")
 		require.ErrorContains(t, err, "denied", "no DDL")
+	})
+}
+
+func TestIsolated_NeverCarriesASchemaChangeFromAnEarlierTest(t *testing.T) {
+	testdb.Each(t, func(t *testing.T, e *testdb.Engine) {
+		for range 2 {
+			t.Run("test", func(t *testing.T) {
+				owner := e.Owner(t, e.Isolated(t))
+				_, err := owner.SQL().ExecContext(t.Context(), "CREATE UNIQUE INDEX testdb_left_behind ON roles (name)")
+				require.NoError(t, err, "the index of an earlier test is gone")
+			})
+		}
 	})
 }

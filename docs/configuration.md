@@ -124,6 +124,8 @@ Each class has a rate written as `<count>/<period>`, for example `60/1m`: at lea
 | `APP_RATE_HEAVY` | `30/1h` by principal |
 | `APP_RATE_WEBHOOK` | `120/1m` by address |
 | `APP_RATE_HEALTH` | `6000/1m` by address; probes from this host (loopback, or a trusted proxy on it) are never limited |
+| `APP_RATE_PUBLIC` | `600/1m` by address; anonymous reads of published data |
+| `APP_RATE_PUBLIC_WRITE` | `10/10m` by address; anonymous writes, such as a contact form |
 | `APP_RATE_MAX_KEYS` | `50000`; at least 1 |
 
 ## Idempotency
@@ -156,7 +158,7 @@ Each class has a rate written as `<count>/<period>`, for example `60/1m`: at lea
 <!-- part:mail -->
 ## Mail (optional)
 
-Mail is the notifier for reset, verification and invite links outside `APP_ENV=local` (locally, with the `log` driver, the links are logged instead), and carries the app's own notices (API key expiry and leaks, a disabled webhook endpoint). `APP_MAIL_DRIVER` (`log` by default, refused in production; `smtp`), `APP_MAIL_FROM` (required with `smtp`; with `log` it defaults to `no-reply@localhost`), `APP_MAIL_SMTP_HOST` (required with `smtp`), `APP_MAIL_SMTP_PORT` (`587`), `APP_MAIL_SMTP_USER`, `APP_MAIL_SMTP_PASSWORD` (secret), `APP_MAIL_SMTP_TLS` (`starttls` by default and required of the server; `tls` for implicit TLS; `none` allowed only to loopback), `APP_MAIL_SMTP_TIMEOUT` (`15s`, at most `5m`), `APP_MAIL_RETAIN_BODY` (`72h`, at least `1h`; message bodies in finished send jobs are cleared after it, and bodies carrying a token as soon as they are sent), `APP_MAIL_RETAIN_LOG` (`720h`, at least the body retention; outbox attempt rows).
+Mail is the notifier for reset, verification and invite links outside `APP_ENV=local` (locally, with the `log` driver, the links are logged instead), and carries the app's own notices (API key expiry and leaks, a disabled webhook endpoint). `APP_MAIL_DRIVER` (`log` by default, refused in production; `smtp`), `APP_MAIL_FROM` (required with `smtp`; with `log` it defaults to `no-reply@localhost`), `APP_MAIL_REPLY_TO` (optional address; every message carries it as `Reply-To` unless the message sets its own; use it when `APP_MAIL_FROM` cannot receive mail), `APP_MAIL_SMTP_HOST` (required with `smtp`), `APP_MAIL_SMTP_PORT` (`587`), `APP_MAIL_SMTP_USER`, `APP_MAIL_SMTP_PASSWORD` (secret), `APP_MAIL_SMTP_TLS` (`starttls` by default and required of the server; `tls` for implicit TLS; `none` allowed only to loopback), `APP_MAIL_SMTP_TIMEOUT` (`15s`, at most `5m`), `APP_MAIL_RETAIN_BODY` (`72h`, at least `1h`; message bodies in finished send jobs are cleared after it, and bodies carrying a token as soon as they are sent), `APP_MAIL_RETAIN_LOG` (`720h`, at least the body retention; outbox attempt rows).
 <!-- /part:mail -->
 
 <!-- part:files -->

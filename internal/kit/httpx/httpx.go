@@ -164,10 +164,6 @@ func Register[I, O any](api huma.API, op huma.Operation, handler func(context.Co
 			op.MaxBodyBytes, _ = limit.(int64)
 		}
 	}
-	if op.MaxBodyBytes > 0 {
-		// Huma refuses a body of exactly MaxBodyBytes; one more lets a body at the cap through.
-		op.MaxBodyBytes++
-	}
 	if _, ok := any(new(O)).(answersExisting); ok {
 		body, _ := reflect.TypeFor[O]().FieldByName("Body")
 		documentExisting(api, &op, body.Type)
@@ -218,7 +214,7 @@ func Mirror(from, to huma.API, accept func(*huma.Operation) bool, adjust func(*h
 }
 
 // BodyLimit is the largest body op accepts, or 0 when it has no limit.
-func BodyLimit(op *huma.Operation) int64 { return max(0, op.MaxBodyBytes-1) }
+func BodyLimit(op *huma.Operation) int64 { return max(0, op.MaxBodyBytes) }
 
 // Operations lists every operation registered on api through Register, hidden ones included, sorted by
 // path then method.

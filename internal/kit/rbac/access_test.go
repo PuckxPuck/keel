@@ -72,6 +72,19 @@ func newWorld(t *testing.T, e *testdb.Engine) *world {
 	return w
 }
 
+// opsFor gives the editor role access management and grants it to the users, so another role carries it.
+func (w *world) opsFor(ctx context.Context, tx db.Transaction, holders ...users.User) error {
+	if _, err := w.access.SetRolePermissions(ctx, tx, rbac.System(w.realm), w.editor.ID, w.editor.Version, []rbac.Code{manage, read, write}); err != nil {
+		return err
+	}
+	for _, u := range holders {
+		if err := w.access.Grant(ctx, tx, rbac.System(w.realm), rbac.UserRole{UserID: u.ID, RoleID: w.editor.ID}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (w *world) as(u users.User, grants ...rbac.Grant) rbac.Principal {
 	return rbac.NewPrincipal(u.ID, w.realm, grants...)
 }
@@ -159,9 +172,20 @@ func TestAccess_Rules(t *testing.T) {
 				if _, err := w.users.SetStatus(ctx, tx, w.as(w.alice), w.dave.ID, w.dave.Version, users.Disabled); err != nil {
 					return err
 				}
-				_, err := w.users.SetStatus(ctx, tx, w.as(w.alice), w.alice.ID, w.alice.Version, users.Disabled)
+				_, err := w.users.SetStatus(ctx, tx, w.as(w.bob), w.alice.ID, w.alice.Version, users.Disabled)
 				return err
 			}, nil, []string{rbac.RuleLastAccessUser}},
+			{"nobody disables themselves, whoever else manages access", func(ctx context.Context, tx db.Transaction, w *world) error {
+				_, err := w.users.SetStatus(ctx, tx, w.as(w.alice, everywhere(manage)...), w.alice.ID, w.alice.Version, users.Disabled)
+				return err
+			}, nil, []string{rbac.RuleOwnStatus}},
+			{"the last access manager disabling themselves breaks both rules", func(ctx context.Context, tx db.Transaction, w *world) error {
+				if _, err := w.users.SetStatus(ctx, tx, w.as(w.alice), w.dave.ID, w.dave.Version, users.Disabled); err != nil {
+					return err
+				}
+				_, err := w.users.SetStatus(ctx, tx, w.as(w.alice), w.alice.ID, w.alice.Version, users.Disabled)
+				return err
+			}, nil, []string{rbac.RuleOwnStatus, rbac.RuleLastAccessUser}},
 			{"adding a permission the actor lacks to a role is refused", func(ctx context.Context, tx db.Transaction, w *world) error {
 				_, err := w.access.SetRolePermissions(ctx, tx, w.as(w.alice, everywhere(manage, read)...), w.viewer.ID, w.viewer.Version, []rbac.Code{read, write})
 				return err
@@ -177,7 +201,34 @@ func TestAccess_Rules(t *testing.T) {
 			{"the only role carrying access management keeps it", func(ctx context.Context, tx db.Transaction, w *world) error {
 				_, err := w.access.SetRolePermissions(ctx, tx, w.as(w.alice, everywhere(manage, read, write)...), w.admin.ID, w.admin.Version, []rbac.Code{read, write})
 				return err
-			}, nil, []string{rbac.RuleLastAccessUser, rbac.RuleLastAccessRole}},
+			}, nil, []string{rbac.RuleLastAccessUser, rbac.RuleLastAccessRole, rbac.RuleOwnAccess}},
+			{"a manager does not take access management from themselves through a role edit", func(ctx context.Context, tx db.Transaction, w *world) error {
+				if err := w.opsFor(ctx, tx, w.dave); err != nil {
+					return err
+				}
+				_, err := w.access.SetRolePermissions(ctx, tx, w.as(w.alice, everywhere(manage, read, write)...), w.admin.ID, w.admin.Version, []rbac.Code{read, write})
+				return err
+			}, nil, []string{rbac.RuleOwnAccess}},
+			{"nor by deleting the role", func(ctx context.Context, tx db.Transaction, w *world) error {
+				if err := w.opsFor(ctx, tx, w.dave); err != nil {
+					return err
+				}
+				return w.access.DeleteRole(ctx, tx, w.as(w.alice, everywhere(manage, read, write)...), w.admin.ID, w.admin.Version)
+			}, nil, []string{rbac.RuleOwnAccess}},
+			{"a manager who keeps it through another role may edit theirs", func(ctx context.Context, tx db.Transaction, w *world) error {
+				if err := w.opsFor(ctx, tx, w.alice, w.dave); err != nil {
+					return err
+				}
+				_, err := w.access.SetRolePermissions(ctx, tx, w.as(w.alice, everywhere(manage, read, write)...), w.admin.ID, w.admin.Version, []rbac.Code{read, write})
+				return err
+			}, nil, nil},
+			{"another manager may take it from them", func(ctx context.Context, tx db.Transaction, w *world) error {
+				if err := w.opsFor(ctx, tx, w.dave); err != nil {
+					return err
+				}
+				_, err := w.access.SetRolePermissions(ctx, tx, w.as(w.dave, everywhere(manage, read, write)...), w.admin.ID, w.admin.Version, []rbac.Code{read, write})
+				return err
+			}, nil, nil},
 			{"a built-in role's permissions do not change", func(ctx context.Context, tx db.Transaction, w *world) error {
 				_, err := w.access.SetRolePermissions(ctx, tx, w.as(w.alice, everywhere(manage, read, write)...), w.builtin.ID, w.builtin.Version, []rbac.Code{read, write})
 				return err

@@ -410,7 +410,11 @@ func (a *tenancyApp) trail(tn tenancy.Tenant) []string {
 	a.t.Helper()
 	var out []string
 	require.NoError(a.t, db.InOperatorTx(tenancy.WithTenant(context.Background(), tn), a.deps.Operator, func(ctx context.Context, tx db.Tx[db.Operator]) error {
-		entries, err := audit.List(ctx, tx, 0, 100)
+		sort, err := audit.Newest.Resolve("-seq", "-seq")
+		if err != nil {
+			return err
+		}
+		entries, err := audit.List(ctx, tx, audit.Filter{}, audit.Before(0), sort, 100)
 		for _, e := range entries {
 			out = append(out, e.Action)
 		}

@@ -94,7 +94,7 @@ func installProblems(list []Module) {
 // running workers. extra registers further operations on the tenant realm after the app's own; tests
 // use it.
 func Build(ctx context.Context, cfg Config, deps Deps, extra ...func(huma.API)) (Built, error) {
-	crossOrigin, err := httpx.CrossOrigin(trustedOrigins(cfg)...)
+	crossOrigin, err := httpx.CrossOrigin(trustedOrigins(cfg))
 	if err != nil {
 		return Built{}, fmt.Errorf("csrf protection: %w", err)
 	}

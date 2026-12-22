@@ -69,6 +69,10 @@ const (
 	ClassHeavy    = "heavy"
 	ClassWebhook  = "webhook"
 	ClassHealth   = "health"
+	// ClassPublic limits anonymous reads of published data by address.
+	ClassPublic = "public"
+	// ClassPublicWrite limits anonymous writes (a contact form, a hold) by address, far below the read budget.
+	ClassPublicWrite = "public-write"
 	// ClassAPIKey and ClassAPITenant limit every request on the public api realm, by key and by tenant
 	// across its keys, on top of the operation's own class.
 	ClassAPIKey    = "api-key"
@@ -77,23 +81,26 @@ const (
 
 // Config holds the default classes' rates (APP_RATE_*).
 type Config struct {
-	PreAuth   Rate `env:"PREAUTH" envDefault:"3000/1m"`
-	Auth      Rate `env:"AUTH" envDefault:"30/1m"`
-	APIRead   Rate `env:"API_READ" envDefault:"600/1m"`
-	APIWrite  Rate `env:"API_WRITE" envDefault:"120/1m"`
-	Heavy     Rate `env:"HEAVY" envDefault:"30/1h"`
-	Webhook   Rate `env:"WEBHOOK" envDefault:"120/1m"`
-	Health    Rate `env:"HEALTH" envDefault:"6000/1m"`
-	APIKey    Rate `env:"API_KEY" envDefault:"600/1m"`
-	APITenant Rate `env:"API_TENANT" envDefault:"1200/1m"`
-	MaxKeys   int  `env:"MAX_KEYS" envDefault:"50000"`
+	PreAuth  Rate `env:"PREAUTH" envDefault:"3000/1m"`
+	Auth     Rate `env:"AUTH" envDefault:"30/1m"`
+	APIRead  Rate `env:"API_READ" envDefault:"600/1m"`
+	APIWrite Rate `env:"API_WRITE" envDefault:"120/1m"`
+	Heavy    Rate `env:"HEAVY" envDefault:"30/1h"`
+	Webhook  Rate `env:"WEBHOOK" envDefault:"120/1m"`
+	Health   Rate `env:"HEALTH" envDefault:"6000/1m"`
+	Public   Rate `env:"PUBLIC" envDefault:"600/1m"`
+	// PublicWrite is deliberately small: every anonymous write can cost an outbound check or a database write.
+	PublicWrite Rate `env:"PUBLIC_WRITE" envDefault:"10/10m"`
+	APIKey      Rate `env:"API_KEY" envDefault:"600/1m"`
+	APITenant   Rate `env:"API_TENANT" envDefault:"1200/1m"`
+	MaxKeys     int  `env:"MAX_KEYS" envDefault:"50000"`
 }
 
 func (c Config) Validate(bool) error {
 	var errs []error
 	for name, r := range map[string]Rate{
 		ClassPreAuth: c.PreAuth, ClassAuth: c.Auth, ClassAPIRead: c.APIRead, ClassAPIWrite: c.APIWrite,
-		ClassHeavy: c.Heavy, ClassWebhook: c.Webhook, ClassHealth: c.Health, ClassAPIKey: c.APIKey, ClassAPITenant: c.APITenant,
+		ClassHeavy: c.Heavy, ClassWebhook: c.Webhook, ClassHealth: c.Health, ClassPublic: c.Public, ClassPublicWrite: c.PublicWrite, ClassAPIKey: c.APIKey, ClassAPITenant: c.APITenant,
 	} {
 		if !r.valid() {
 			errs = append(errs, fmt.Errorf("rate for %s must be at least 1 per period of 1s or more", name))
