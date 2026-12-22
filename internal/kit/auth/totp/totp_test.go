@@ -137,6 +137,43 @@ func TestUseRecovery_EachCodeOnce(t *testing.T) {
 	})
 }
 
+// A reset removes the confirmed authenticator and every recovery code, so the user can enrol again.
+func TestReset_RemovesTheAuthenticatorAndItsCodes(t *testing.T) {
+	testdb.Each(t, func(t *testing.T, e *testdb.Engine) {
+		f := newFixture(t, e)
+		svc := newService(t, f.rec, "key-one")
+		run := func(fn func(ctx context.Context, tx db.Tx[db.Plain]) error) error { return f.inTx(t.Context(), fn) }
+		reset := func() error {
+			return run(func(ctx context.Context, tx db.Tx[db.Plain]) error { return svc.Reset(ctx, tx, f.user.ID) })
+		}
+		enrolled := func() bool {
+			var got map[users.ID]bool
+			require.NoError(t, run(func(ctx context.Context, tx db.Tx[db.Plain]) error {
+				var err error
+				got, err = svc.EnrolledAmong(ctx, tx, []users.ID{f.user.ID, users.ID(ids.New())})
+				return err
+			}))
+			return got[f.user.ID]
+		}
+
+		require.ErrorIs(t, reset(), totp.ErrNotEnrolled, "nothing to reset")
+		_, codes := f.enrol(t, svc)
+		require.True(t, enrolled())
+		require.NoError(t, reset())
+		assert.False(t, enrolled())
+		require.ErrorIs(t, run(func(ctx context.Context, tx db.Tx[db.Plain]) error {
+			return svc.UseRecovery(ctx, tx, f.user.ID, codes[0])
+		}),
+			totp.ErrInvalidCode, "the recovery codes went with it")
+		require.ErrorIs(t, run(func(ctx context.Context, tx db.Tx[db.Plain]) error { return svc.Verify(ctx, tx, f.user.ID, "123456") }),
+			totp.ErrNotEnrolled)
+		require.NoError(t, run(func(ctx context.Context, tx db.Tx[db.Plain]) error {
+			_, err := svc.Enrol(ctx, tx, f.user)
+			return err
+		}), "a new enrolment can start")
+	})
+}
+
 func concurrently(n int, fn func() error) []error {
 	errs := make([]error, n)
 	var wg sync.WaitGroup

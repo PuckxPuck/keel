@@ -236,7 +236,7 @@ func (a *Access) Revoke(ctx context.Context, tx db.Transaction, actor Principal,
 	if !actor.system && actor.UserID == g.UserID {
 		v = append(v, Violation{Rule: RuleOwnRoles})
 	}
-	last, err := a.lastAccess(ctx, tx, actor.Realm, func(h holderGrant) bool { return h.id == grantID }, nil)
+	last, err := a.lastAccess(ctx, tx, actor.Realm, func(h holderGrant) bool { return h.id == grantID }, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -291,7 +291,7 @@ func (a *Access) SetRolePermissions(ctx context.Context, tx db.Transaction, acto
 		v = append(v, Violation{Rule: RuleExceedsActor, Permissions: l})
 	}
 	if slices.Contains(before.Permissions, a.manage) && !slices.Contains(after.Permissions, a.manage) {
-		last, err := a.lastAccess(ctx, tx, actor.Realm, func(h holderGrant) bool { return h.roleID == id }, &id)
+		last, err := a.lastAccess(ctx, tx, actor.Realm, func(h holderGrant) bool { return h.roleID == id }, &id, self(actor))
 		if err != nil {
 			return Role{}, err
 		}
@@ -337,7 +337,7 @@ func (a *Access) DeleteRole(ctx context.Context, tx db.Transaction, actor Princi
 		return &occ.StaleError{Current: occ.Current{Version: before.Version, ChangedAt: before.UpdatedAt}}
 	}
 	if slices.Contains(before.Permissions, a.manage) {
-		last, err := a.lastAccess(ctx, tx, actor.Realm, func(h holderGrant) bool { return h.roleID == id }, &id)
+		last, err := a.lastAccess(ctx, tx, actor.Realm, func(h holderGrant) bool { return h.roleID == id }, &id, self(actor))
 		if err != nil {
 			return err
 		}
@@ -431,11 +431,16 @@ func (a *Access) CreateRole(ctx context.Context, tx db.Transaction, actor Princi
 	return r, a.audit.Record(ctx, tx, audit.Event{Action: "role.created", Entity: "role", EntityID: r.ID.String(), After: r})
 }
 
-// CheckStatus refuses disabling the last active access manager of any realm. users.Service calls it
-// before reading or writing the user, so realm locks come before row locks as in every other change.
-func (a *Access) CheckStatus(ctx context.Context, tx db.Transaction, _ users.Actor, target users.ID, to users.Status) error {
+// CheckStatus refuses a user disabling themselves, and disabling the last active access manager of any
+// realm. users.Service calls it before reading or writing the user, so realm locks come before row locks
+// as in every other change.
+func (a *Access) CheckStatus(ctx context.Context, tx db.Transaction, actor users.Actor, target users.ID, to users.Status) error {
 	if to != users.Disabled {
 		return nil
+	}
+	var v []Violation
+	if self, ok := actor.ActingUser(); ok && self == target {
+		v = append(v, Violation{Rule: RuleOwnStatus})
 	}
 	realms, err := realmsManagedBy(ctx, tx, target, a.manage)
 	if err != nil {
@@ -448,15 +453,13 @@ func (a *Access) CheckStatus(ctx context.Context, tx db.Transaction, _ users.Act
 		if err := db.LockIn(ctx, tx, lockPrefix+realm); err != nil {
 			return err
 		}
-		last, err := a.lastAccess(ctx, tx, realm, func(h holderGrant) bool { return h.userID == target }, nil)
+		last, err := a.lastAccess(ctx, tx, realm, func(h holderGrant) bool { return h.userID == target }, nil, nil)
 		if err != nil {
 			return err
 		}
-		if err := Refuse(last); err != nil {
-			return err
-		}
+		v = append(v, last...)
 	}
-	return nil
+	return Refuse(v)
 }
 
 // roleOf locks the role and treats a role of another realm as missing.
@@ -471,9 +474,19 @@ func (a *Access) roleOf(ctx context.Context, tx db.Transaction, actor Principal,
 	return role, nil
 }
 
+// self is the acting user a role change must not take access management from, or nil when nobody acts.
+func self(actor Principal) *users.ID {
+	id, ok := actor.ActingUser()
+	if !ok {
+		return nil
+	}
+	return &id
+}
+
 // lastAccess reports the change that removes the grants removed reports (and, when role is set, that
-// role's access management) if it leaves the realm with no active holder or no role carrying it.
-func (a *Access) lastAccess(ctx context.Context, tx db.Transaction, realm string, removed func(holderGrant) bool, role *RoleID) ([]Violation, error) {
+// role's access management) if it leaves the realm with no active holder or no role carrying it, or,
+// when actor is set, takes it from the actor: another manager has to make that change.
+func (a *Access) lastAccess(ctx context.Context, tx db.Transaction, realm string, removed func(holderGrant) bool, role *RoleID, actor *users.ID) ([]Violation, error) {
 	holders, err := holderGrants(ctx, tx, realm, a.manage)
 	if err != nil {
 		return nil, err
@@ -481,6 +494,13 @@ func (a *Access) lastAccess(ctx context.Context, tx db.Transaction, realm string
 	var out []Violation
 	if slices.ContainsFunc(holders, removed) && !slices.ContainsFunc(holders, func(h holderGrant) bool { return !removed(h) }) {
 		out = append(out, Violation{Rule: RuleLastAccessUser, Permissions: []Code{a.manage}})
+	}
+	if actor != nil {
+		own := func(h holderGrant) bool { return h.userID == *actor }
+		if slices.ContainsFunc(holders, func(h holderGrant) bool { return own(h) && removed(h) }) &&
+			!slices.ContainsFunc(holders, func(h holderGrant) bool { return own(h) && !removed(h) }) {
+			out = append(out, Violation{Rule: RuleOwnAccess, Permissions: []Code{a.manage}})
+		}
 	}
 	if role == nil {
 		return out, nil

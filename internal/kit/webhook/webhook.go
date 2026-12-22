@@ -171,7 +171,7 @@ func parseSignatures(header string) [][]byte {
 		if !ok || version != "v1" {
 			continue
 		}
-		raw, err := base64.StdEncoding.DecodeString(sig)
+		raw, err := base64.StdEncoding.Strict().DecodeString(sig)
 		if err != nil || len(raw) != sha256.Size {
 			continue
 		}

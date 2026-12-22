@@ -36,8 +36,26 @@ type Renderer struct {
 	html map[string]*htmltemplate.Template
 }
 
+// RenderOption configures a Renderer.
+type RenderOption func(*renderConfig)
+
+type renderConfig struct {
+	funcs map[string]any
+}
+
+// WithFuncs makes the functions callable from every template, text and HTML, such as a helper that turns
+// a path into an absolute link. A function returning html/template's typed strings (CSS, URL) is trusted
+// as such in the HTML.
+func WithFuncs(funcs map[string]any) RenderOption {
+	return func(c *renderConfig) { c.funcs = funcs }
+}
+
 // NewRenderer parses every template at startup; app may be nil to use only the defaults.
-func NewRenderer(app fs.FS) (*Renderer, error) {
+func NewRenderer(app fs.FS, opts ...RenderOption) (*Renderer, error) {
+	var cfg renderConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
 	kit, err := fs.Sub(defaults, "templates")
 	if err != nil {
 		return nil, err
@@ -84,7 +102,7 @@ func NewRenderer(app fs.FS) (*Renderer, error) {
 		if err != nil {
 			return nil, err
 		}
-		t, err := texttemplate.New(layoutText).Option("missingkey=error").Parse(lt)
+		t, err := texttemplate.New(layoutText).Option("missingkey=error").Funcs(cfg.funcs).Parse(lt)
 		if err == nil {
 			_, err = t.Parse(body)
 		}
@@ -102,7 +120,7 @@ func NewRenderer(app fs.FS) (*Renderer, error) {
 			}
 			continue
 		}
-		h, err := htmltemplate.New(layoutHTML).Option("missingkey=error").Parse(lh)
+		h, err := htmltemplate.New(layoutHTML).Option("missingkey=error").Funcs(cfg.funcs).Parse(lh)
 		if err == nil {
 			_, err = h.New("subject").Parse(t.Lookup("subject").Root.String())
 		}

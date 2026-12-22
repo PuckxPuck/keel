@@ -14,6 +14,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/go-jet/jet/v2/postgres"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/PuckxPuck/keel/internal/kit/ids"
 	"github.com/PuckxPuck/keel/internal/kit/jobs"
 	"github.com/PuckxPuck/keel/internal/kit/migrate"
+	"github.com/PuckxPuck/keel/internal/kit/paging"
 	"github.com/PuckxPuck/keel/internal/kit/rbac"
 	"github.com/PuckxPuck/keel/internal/kit/tenancy"
 	"github.com/PuckxPuck/keel/internal/kit/testdb"
@@ -673,6 +675,48 @@ func status(t *testing.T, w *world, id jobs.ID) string {
 	return s
 }
 
+// users is global and an operator transaction sees every tenant, so the lists themselves keep to the
+// context's tenant on both pools.
+func TestLists_KeepToTheContextsTenant(t *testing.T) {
+	w := newWorld(t)
+	check := func(ctx context.Context, tx db.Transaction) error {
+		byName, err := users.Sorts.Resolve("name", "name")
+		if err != nil {
+			return err
+		}
+		byCode, err := rbac.RoleSorts.Resolve("code", "code")
+		if err != nil {
+			return err
+		}
+		all := postgres.RawBool("TRUE")
+		people, err := users.List(ctx, tx, users.Filter{}, all, byName, 10)
+		if err != nil {
+			return err
+		}
+		require.Len(t, people, 1)
+		assert.Equal(t, w.ann.ID, people[0].ID)
+		page, err := users.ListPage(ctx, tx, users.Filter{Q: "bob"}, byName, paging.Offset{Page: 1, Limit: 25})
+		if err != nil {
+			return err
+		}
+		assert.Zero(t, page.Total, "globex's owner is not found from acme")
+		roles, err := rbac.ListRoles(ctx, tx, "tenant", all, byCode, 10)
+		if err != nil {
+			return err
+		}
+		assert.Len(t, roles, 1)
+		held, err := rbac.RolesOfUsers(ctx, tx, "tenant", []users.ID{w.ann.ID, w.bob.ID})
+		if err != nil {
+			return err
+		}
+		assert.Len(t, held[w.ann.ID], 1)
+		assert.Empty(t, held[w.bob.ID])
+		return nil
+	}
+	require.NoError(t, db.InTx(w.in(w.a), w.d.DB, func(ctx context.Context, tx db.Tx[db.Tenant]) error { return check(ctx, tx) }))
+	require.NoError(t, db.InOperatorTx(w.in(w.a), w.d.Operator, func(ctx context.Context, tx db.Tx[db.Operator]) error { return check(ctx, tx) }))
+}
+
 // Each tenant's audit rows chain on their own head and verify alone; the creation was recorded with the
 // tenant it made.
 func TestAudit_ChainsPerTenant(t *testing.T) {
@@ -685,7 +729,11 @@ func TestAudit_ChainsPerTenant(t *testing.T) {
 			if rep, err = audit.Verify(ctx, tx); err != nil {
 				return err
 			}
-			trail, err = audit.List(ctx, tx, 0, 10)
+			sort, err := audit.Newest.Resolve("-seq", "-seq")
+			if err != nil {
+				return err
+			}
+			trail, err = audit.List(ctx, tx, audit.Filter{}, audit.Before(0), sort, 10)
 			return err
 		}))
 		assert.Equal(t, 1, rep.Chained, tn.Slug)

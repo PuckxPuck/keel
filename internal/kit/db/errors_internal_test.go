@@ -45,6 +45,22 @@ func TestErrorClassification(t *testing.T) {
 	}
 }
 
+// A unique violation names its key, so callers can tell two unique keys of one table apart.
+func TestIsUniqueViolationOn(t *testing.T) {
+	my := func(msg string) error {
+		return fmt.Errorf("insert: %w", &mysql.MySQLError{Number: 1062, Message: msg})
+	}
+	pg := &pgconn.PgError{Code: "23505", ConstraintName: "orders_reference"}
+	assert.True(t, IsUniqueViolationOn(my("Duplicate entry 'A-1' for key 'orders.orders_reference'"), "orders_reference"))
+	assert.True(t, IsUniqueViolationOn(my("Duplicate entry 'A-1' for key 'orders_reference'"), "orders_reference"))
+	assert.False(t, IsUniqueViolationOn(my("Duplicate entry 'k' for key 'orders.orders_key'"), "orders_reference"))
+	assert.False(t, IsUniqueViolationOn(my("Duplicate entry 'k' for key 'orders.other_orders_reference'"), "orders_reference"))
+	assert.True(t, IsUniqueViolationOn(fmt.Errorf("insert: %w", pg), "orders_reference"))
+	assert.False(t, IsUniqueViolationOn(fmt.Errorf("insert: %w", pg), "orders_key"))
+	assert.False(t, IsUniqueViolationOn(&mysql.MySQLError{Number: 1213, Message: "for key 'orders.orders_reference'"}, "orders_reference"))
+	assert.False(t, IsUniqueViolationOn(errors.New("other"), "orders_reference"))
+}
+
 func TestClassifyCommit(t *testing.T) {
 	tests := []struct {
 		name      string

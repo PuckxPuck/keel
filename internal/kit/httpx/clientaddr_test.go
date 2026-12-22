@@ -48,6 +48,16 @@ func TestClientAddress(t *testing.T) {
 			wantIP: "198.51.100.1", wantProxied: true,
 		},
 		{
+			name: "a server renderer behind nginx on the host forwards the visitor", proxy: config.Proxy{Trusted: loopback},
+			remote: "127.0.0.1:4000", headers: http.Header{"X-Forwarded-For": {"198.51.100.1, 127.0.0.1"}},
+			wantIP: "198.51.100.1", wantProxied: true,
+		},
+		{
+			name: "a visitor's own forwarded header through that chain is not believed", proxy: config.Proxy{Trusted: loopback},
+			remote: "127.0.0.1:4000", headers: http.Header{"X-Forwarded-For": {"9.9.9.9, 198.51.100.1, 127.0.0.1"}},
+			wantIP: "198.51.100.1", wantProxied: true,
+		},
+		{
 			name: "trusted proxy without header is the client", proxy: config.Proxy{Trusted: nginx},
 			remote: "10.0.0.1:4000", wantIP: "10.0.0.1", wantProxied: true,
 		},

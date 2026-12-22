@@ -91,7 +91,7 @@ func (s *URLSigner) verify(id ID, tenant, expires, sig string, now time.Time) er
 	if err != nil || now.Unix() > exp || exp-now.Unix() > int64(MaxLinkTTL/time.Second) {
 		return ErrBadSignature
 	}
-	got, err := base64.RawURLEncoding.DecodeString(sig)
+	got, err := base64.RawURLEncoding.Strict().DecodeString(sig)
 	if err != nil {
 		return ErrBadSignature
 	}

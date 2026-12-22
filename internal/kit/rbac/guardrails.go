@@ -16,6 +16,8 @@ type Policy struct {
 
 const (
 	RuleOwnRoles          = "own_roles"
+	RuleOwnStatus         = "own_status"
+	RuleOwnAccess         = "own_access"
 	RuleExceedsActor      = "grant_exceeds_actor"
 	RuleLastAccessUser    = "last_access_holder"
 	RuleLastAccessRole    = "last_access_role"

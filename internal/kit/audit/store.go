@@ -8,11 +8,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
+	"github.com/go-jet/jet/v2/mysql"
+	"github.com/go-jet/jet/v2/postgres"
+	"github.com/go-jet/jet/v2/qrm"
 	"github.com/google/uuid"
 
 	"github.com/PuckxPuck/keel/internal/kit/db"
+	"github.com/PuckxPuck/keel/internal/kit/paging"
 )
 
 type row struct {
@@ -322,47 +327,146 @@ type Entry struct {
 	RequestID  *string         `json:"requestId,omitempty"`
 }
 
-// List reads the newest rows first, those with seq below before when before is positive. Under tenancy
-// it reads the context's tenant's rows, so an operator transaction reads one tenant's trail.
-func List(ctx context.Context, tx db.Transaction, before int64, limit int) ([]Entry, error) {
-	cols := "seq, id, occurred_at, realm, actor_type, actor_id, on_behalf_of, action, entity, entity_id, before::text, after::text, ip, request_id, prev_hash, hash"
-	if tx.Dialect() == db.MySQL {
-		cols = "seq, " + columns[db.MySQL]
+var (
+	colSeq, colID, colOccurredAt   = postgres.IntegerColumn("seq"), postgres.StringColumn("id"), postgres.TimestampzColumn("occurred_at")
+	colRealm, colActorType         = postgres.StringColumn("realm"), postgres.StringColumn("actor_type")
+	colActorID, colOnBehalfOf      = postgres.StringColumn("actor_id"), postgres.StringColumn("on_behalf_of")
+	colAction                      = postgres.StringColumn("action")
+	colEntity, colEntityID         = postgres.StringColumn("entity"), postgres.StringColumn("entity_id")
+	colBefore, colAfter            = postgres.StringColumn("before"), postgres.StringColumn("after")
+	colIP, colRequestID, colTenant = postgres.StringColumn("ip"), postgres.StringColumn("request_id"), postgres.StringColumn("tenant_id")
+	entryCols                      = []postgres.Column{colSeq, colID, colOccurredAt, colRealm, colActorType, colActorID, colOnBehalfOf, colAction, colEntity, colEntityID, colBefore, colAfter, colIP, colRequestID}
+	pgLog                          = postgres.NewTable("", "audit_log", "", append(slices.Clone(entryCols), colTenant)...)
+	myLog                          = mysql.NewTable("", "audit_log", "", append(slices.Clone(entryCols), colTenant)...)
+)
+
+// Newest is List's one order: the newest row first, by the order rows were written (seq, unique).
+var Newest = paging.Sorts[Entry]{"seq": {{Column: colSeq, Value: func(e Entry) any { return e.Seq }}}}
+
+// Before matches the entries written before seq, or every entry when seq is not positive.
+func Before(seq int64) postgres.BoolExpression {
+	if seq <= 0 {
+		return postgres.RawBool("TRUE")
 	}
-	where, args := "WHERE 1 = 1", []any{}
+	return colSeq.LT(postgres.IntExp(bound("#before", seq)))
+}
+
+// Filter narrows List; a zero field matches every row. From is inclusive and To exclusive.
+type Filter struct {
+	Entity   string     `json:"entity,omitempty"`
+	EntityID string     `json:"entityId,omitempty"`
+	ActorID  *uuid.UUID `json:"actorId,omitempty"`
+	Action   string     `json:"action,omitempty"`
+	From     *time.Time `json:"from,omitempty"`
+	To       *time.Time `json:"to,omitempty"`
+}
+
+type entryRow struct {
+	Seq        int64      `alias:"audit_log.seq"`
+	ID         uuid.UUID  `alias:"audit_log.id"`
+	OccurredAt time.Time  `alias:"audit_log.occurred_at"`
+	Realm      *string    `alias:"audit_log.realm"`
+	ActorType  string     `alias:"audit_log.actor_type"`
+	ActorID    *uuid.UUID `alias:"audit_log.actor_id"`
+	OnBehalfOf *uuid.UUID `alias:"audit_log.on_behalf_of"`
+	Action     string     `alias:"audit_log.action"`
+	Entity     string     `alias:"audit_log.entity"`
+	EntityID   string     `alias:"audit_log.entity_id"`
+	Before     *string    `alias:"audit_log.before"`
+	After      *string    `alias:"audit_log.after"`
+	IP         *string    `alias:"audit_log.ip"`
+	RequestID  *string    `alias:"audit_log.request_id"`
+}
+
+func bound(name string, v any) postgres.Expression {
+	return postgres.Raw(name, postgres.RawArgs{name: v})
+}
+
+// List reads up to limit+1 entries matching f and after (a paging.Keyset condition over Newest), newest
+// first, for paging.Trim. Images are read as stored, so fields redacted on write stay redacted. Under
+// tenancy it reads the context's tenant's rows, so an operator transaction reads one tenant's trail.
+func List(ctx context.Context, tx db.Transaction, f Filter, after postgres.BoolExpression, sort paging.Sort[Entry], limit int) ([]Entry, error) {
+	where, err := filterWhere(ctx, tx, f)
+	if err != nil {
+		return nil, err
+	}
+	return selectEntries(ctx, tx, where.AND(after), sort, int64(limit+1), 0)
+}
+
+// ListPage reads one numbered page of the entries matching f in sort's order, as List reads them.
+func ListPage(ctx context.Context, tx db.Transaction, f Filter, sort paging.Sort[Entry], o paging.Offset) (paging.Numbered[Entry], error) {
+	where, err := filterWhere(ctx, tx, f)
+	if err != nil {
+		return paging.Numbered[Entry]{}, err
+	}
+	var count postgres.Statement
+	switch tx.Dialect() {
+	case db.Postgres:
+		count = postgres.SELECT(colSeq).FROM(pgLog).WHERE(where)
+	case db.MySQL:
+		count = mysql.SELECT(colSeq).FROM(myLog).WHERE(where)
+	}
+	return paging.ReadNumbered(ctx, tx.Q(), o, count, func(limit, offset int64) ([]Entry, error) {
+		return selectEntries(ctx, tx, where, sort, limit, offset)
+	})
+}
+
+func filterWhere(ctx context.Context, tx db.Transaction, f Filter) (postgres.BoolExpression, error) {
+	where := postgres.RawBool("TRUE")
 	if tx.Tenancy() {
 		id, ok := db.TenantOf(ctx)
 		if !ok {
 			return nil, errors.New("audit: listing under tenancy needs a tenant in the context")
 		}
-		where, args = "WHERE tenant_id = ?", append(args, id)
+		where = where.AND(colTenant.EQ(postgres.StringExp(bound("#tenant", id))))
 	}
-	if before > 0 {
-		where, args = where+" AND seq < ?", append(args, before)
+	for col, v := range map[postgres.ColumnString]string{colEntity: f.Entity, colEntityID: f.EntityID, colAction: f.Action} {
+		if v != "" {
+			where = where.AND(col.EQ(postgres.StringExp(bound("#"+col.Name(), v))))
+		}
 	}
-	rows, err := tx.Q().QueryContext(ctx, db.Rebind(tx.Dialect(), "SELECT "+cols+" FROM audit_log "+where+" ORDER BY seq DESC LIMIT ?"), append(args, limit)...)
-	if err != nil {
+	if f.ActorID != nil {
+		where = where.AND(colActorID.EQ(postgres.StringExp(bound("#actor", *f.ActorID))))
+	}
+	if f.From != nil {
+		where = where.AND(colOccurredAt.GT_EQ(postgres.TimestampzExp(bound("#from", f.From.UTC()))))
+	}
+	if f.To != nil {
+		where = where.AND(colOccurredAt.LT(postgres.TimestampzExp(bound("#to", f.To.UTC()))))
+	}
+	return where, nil
+}
+
+func selectEntries(ctx context.Context, tx db.Transaction, where postgres.BoolExpression, sort paging.Sort[Entry], limit, offset int64) ([]Entry, error) {
+	projection := make([]postgres.Projection, len(entryCols))
+	for i, c := range entryCols {
+		projection[i] = c
+	}
+	var rows []entryRow
+	var err error
+	switch tx.Dialect() {
+	case db.Postgres:
+		err = postgres.SELECT(projection[0], projection[1:]...).FROM(pgLog).WHERE(where).
+			ORDER_BY(sort.OrderBy()...).LIMIT(limit).OFFSET(offset).QueryContext(ctx, tx.Q(), &rows)
+	case db.MySQL:
+		err = mysql.SELECT(projection[0], projection[1:]...).FROM(myLog).WHERE(where).
+			ORDER_BY(sort.OrderBy()...).LIMIT(limit).OFFSET(offset).QueryContext(ctx, tx.Q(), &rows)
+	}
+	if err != nil && !errors.Is(err, qrm.ErrNoRows) {
 		return nil, fmt.Errorf("audit list: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-	var out []Entry
-	for rows.Next() {
-		var seq int64
-		r, err := scanRow(rows, &seq, false)
-		if err != nil {
-			return nil, err
+	out := make([]Entry, len(rows))
+	for i, r := range rows {
+		out[i] = Entry{
+			Seq: r.Seq, ID: r.ID, OccurredAt: r.OccurredAt.UTC(), Realm: r.Realm, ActorType: ActorType(r.ActorType), ActorID: r.ActorID,
+			OnBehalfOf: r.OnBehalfOf, Action: r.Action, Entity: r.Entity, EntityID: r.EntityID, IP: r.IP, RequestID: r.RequestID,
 		}
-		e := Entry{
-			Seq: seq, ID: r.id, OccurredAt: r.occurredAt.UTC(), Realm: r.realm, ActorType: r.actorType, ActorID: r.actorID,
-			OnBehalfOf: r.onBehalfOf, Action: r.action, Entity: r.entity, EntityID: r.entityID, IP: r.ip, RequestID: r.requestID,
+		if r.Before != nil {
+			out[i].Before = json.RawMessage(*r.Before)
 		}
-		if r.before != nil {
-			e.Before = json.RawMessage(*r.before)
+		if r.After != nil {
+			out[i].After = json.RawMessage(*r.After)
 		}
-		if r.after != nil {
-			e.After = json.RawMessage(*r.after)
-		}
-		out = append(out, e)
 	}
-	return out, rows.Err()
+	return out, nil
 }

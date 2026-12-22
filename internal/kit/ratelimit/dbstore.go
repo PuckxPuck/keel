@@ -10,11 +10,17 @@ import (
 	"github.com/PuckxPuck/keel/internal/kit/db"
 )
 
-const dbTimeout = 2 * time.Second
+// dbTimeout bounds one hit, its deadlock retries included. A burst on one key queues on its row, one
+// commit at a time, so the last in a burst of ten on a busy database still needs room.
+const dbTimeout = 5 * time.Second
+
+// hitAttempts is how often a hit runs when the database picks it as a deadlock victim, which concurrent
+// first hits on a new key can cause.
+const hitAttempts = 3
 
 // DBStore counts fixed windows in rate_counters, so a count holds across replicas and deploys (D31).
 // Each hit is one upsert in its own statement on the pool, never in the request's transaction, so a
-// rolled-back request still counts. A deadlock is retried once; any other failure refuses the request
+// rolled-back request still counts. A deadlock is retried; any other failure refuses the request
 // unless the rule fails open.
 type DBStore struct {
 	pool    *sql.DB
@@ -43,7 +49,7 @@ func (s *DBStore) Take(ctx context.Context, key string, rate Rate) (Decision, er
 	defer cancel()
 
 	hits, err := s.hit(ctx, key, window, end)
-	if db.IsRetryable(err) {
+	for attempt := 1; attempt < hitAttempts && db.IsRetryable(err); attempt++ {
 		hits, err = s.hit(ctx, key, window, end)
 	}
 	if err != nil {

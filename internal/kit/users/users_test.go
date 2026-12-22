@@ -40,6 +40,7 @@ func TestNormaliseEmail(t *testing.T) {
 	}{
 		{"  Ann.Lee@Example.COM ", "ann.lee@example.com", true},
 		{"JOSÉ@example.com", "josé@example.com", true},
+		{"a..b.@example.com", "a..b.@example.com", true}, // some carriers issued these
 		{"ann@example", "", false},
 		{"ann@@example.com", "", false},
 		{"@example.com", "", false},
@@ -48,6 +49,11 @@ func TestNormaliseEmail(t *testing.T) {
 		{"ann\x00@example.com", "", false},
 		{"ann\xff@example.com", "", false},
 		{strings.Repeat("a", 250) + "@example.com", "", false},
+		{"=?utf-8?q?claim_your_prize?=<victim@example.com>", "", false},
+		{"Prize<victim@example.com>", "", false},
+		{"<victim@example.com>", "", false},
+		{"victim@example.com,other@example.com", "", false},
+		{"victim@example.com(prize)", "", false},
 	}
 	for _, tt := range tests {
 		got, err := users.NormaliseEmail(tt.in)

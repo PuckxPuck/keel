@@ -15,7 +15,7 @@
 - **Money and time are types**, never bare `int64` or `string`: `money.Amount`, `dates.Date`, `time.Time`.
 - **Memory safety.** No `unsafe` and no cgo in the code (`CGO_ENABLED=0` for every build and release; depguard forbids importing `unsafe` outside generated code). The one exception is the test step: the race detector needs cgo on Linux, so `keel check` and CI enable it only while running `go test -race`. Every test runs with `-race`, since a data race is the one way pure Go loses memory safety.
 - **Nil safety.** Constructors return usable values or an error, never a half-built struct.
-- **Untrusted input.** Every parser of outside input (cursors, tokens, API keys, webhook signatures, CSV, xlsx, file inspection) has a fuzz test (`go test -fuzz`): its seed corpus runs with every `go test`, 30 seconds of fuzzing per target on main and 10 minutes nightly.
+- **Untrusted input.** Every parser of outside input (cursors, tokens, API keys, webhook signatures, CSV, xlsx, file inspection) has a fuzz test (`go test -fuzz`): its seed corpus runs with every `go test`, 30 seconds of fuzzing per target on main and 10 minutes weekly.
 - **Bounded everything.** Every read from outside has a size limit, every loop over outside data a count limit, every outbound call a timeout.
 
 ## Errors

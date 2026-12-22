@@ -49,7 +49,7 @@ Every list is paginated; no operation returns an unbounded array.
 - `links.prev` is set when the operation supports going back; most lists only need `links.next`.
 - `meta.total` is null unless the operation offers it. When offered, it is opt-in (`includeTotal=true`) and capped: counting stops at 10,000 and `meta.totalCapped` is true. Exact counts of large tables are not free.
 
-**Offset.** Only where a screen genuinely needs numbered pages: `page` and `limit`; the same envelope with `meta.page`, `meta.pages` and `meta.total`. `page * limit` is capped (default 10,000 rows deep); deeper is 400 `page_too_deep` with a hint to filter.
+**Numbered (offset).** Only where a screen genuinely needs numbered pages. Request `page` (from 1) and `limit` (25, 50 or 100; embed `paging.PageQuery` in the input); the response is the same envelope with `meta.page`, `meta.pages`, `meta.total` and `meta.totalCapped`, and `links.next` / `links.prev` with `page` replaced. The total is counted in the same transaction and stops at `paging.MaxDepth` (10,000 rows); a page starting deeper is 400 `page_too_deep` with a hint to filter. A page past the last one is an empty `data` with the total.
 
 **Sorting.** `sort=field` or `sort=-field` from the operation's allowlist; the id is always the final tie-break. An unknown sort is 400 `unknown_sort`, never silently replaced.
 
@@ -92,7 +92,7 @@ Field errors are an `errors` array, one entry per failing field:
 
 ## Idempotency
 - `PUT` and `DELETE` are idempotent by design.
-- `POST` that creates something a client might retry within minutes (payments, sends) accepts `Idempotency-Key` (signed-in callers only); the first answer below 500 is stored with the key and replayed for 24 hours, and a request whose outcome was lost answers 409 `idempotency_outcome_unknown` rather than running again ([packages.md](../packages.md#idempotency-core)).
+- `POST` that creates something a client might retry within minutes (payments, sends) accepts `Idempotency-Key` (signed-in callers only); the first answer below 500 (499 aside) is stored with the key and replayed for 24 hours, and a request whose outcome was lost answers 409 `idempotency_outcome_unknown` rather than running again ([packages.md](../packages.md#idempotency-core)).
 - Offline-first clients that may upload days later use client-generated ids instead: the client makes a UUIDv7 (`clientId`) when the record is created on the device, the table has a permanent unique constraint on it, and a repeat upload returns the stored record (200) rather than creating a second. A race between two uploads is caught on the unique violation and answered the same way. This lives in the module that owns the record, not in the kit's idempotency store, because it must never expire.
 - Records edited offline carry `version` and the client's `baseVersion`; a mismatch is 409 with the current record so the client can merge.
 

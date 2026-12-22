@@ -574,18 +574,19 @@ func (w *wiring) tenantAudit(ctx context.Context, in *tenantAuditInput) (*httpx.
 		if _, err := tenancy.Get(ctx, tx, id); err != nil {
 			return err
 		}
-		var err error
-		out, err = audit.List(ctx, tx, in.Before, in.Limit)
+		sort, err := audit.Newest.Resolve("-seq", "-seq")
+		if err != nil {
+			return err
+		}
+		out, err = audit.List(ctx, tx, audit.Filter{}, audit.Before(in.Before), sort, in.Limit)
 		return err
 	}, db.ReadOnly())
 	if err != nil {
 		return nil, err
 	}
-	if out == nil {
-		out = []audit.Entry{}
-	}
 	var links httpx.Links
-	if len(out) == in.Limit {
+	if len(out) > in.Limit {
+		out = out[:in.Limit]
 		next := (&url.URL{Path: BasePath + "/tenants/" + id.String() + "/audit", RawQuery: url.Values{
 			"limit": {strconv.Itoa(in.Limit)}, "before": {strconv.FormatInt(out[len(out)-1].Seq, 10)},
 		}.Encode()}).String()

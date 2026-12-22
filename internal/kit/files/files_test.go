@@ -299,6 +299,34 @@ func stage(ctx context.Context, t *testing.T, d *db.DB, svc *files.Service, id f
 
 var errRollback = errors.New("roll back")
 
+func TestService_FilesLoadsManyInOneCall(t *testing.T) {
+	testdb.Each(t, func(t *testing.T, e *testdb.Engine) {
+		d := e.DB()
+		local, _ := newLocal(t)
+		svc := newService(t, d, local, nil)
+		ctx := t.Context()
+		a, b := put(t, svc, alice, "first"), put(t, svc, alice, "second")
+		missing := files.ID(uuid.New())
+
+		var got map[files.ID]files.File
+		require.NoError(t, inTx(ctx, d, func(ctx context.Context, tx db.Transaction) error {
+			var err error
+			got, err = svc.Files(ctx, tx, []files.ID{a.ID, b.ID, missing})
+			return err
+		}))
+		require.Len(t, got, 2)
+		assert.Equal(t, a.ID, got[a.ID].ID)
+		assert.Equal(t, b.ID, got[b.ID].ID)
+		assert.NotContains(t, got, missing)
+
+		require.NoError(t, inTx(ctx, d, func(ctx context.Context, tx db.Transaction) error {
+			got, err := svc.Files(ctx, tx, nil)
+			assert.Empty(t, got)
+			return err
+		}))
+	})
+}
+
 func TestService_OnlyTheUploaderClaimsAFile(t *testing.T) {
 	testdb.Each(t, func(t *testing.T, e *testdb.Engine) {
 		d := e.DB()

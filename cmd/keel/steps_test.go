@@ -8,10 +8,11 @@ import (
 )
 
 func TestTestSteps_PassesPkgAndRun(t *testing.T) {
-	got := testSteps("./internal/kit/money", "TestAllocate")
+	got := testSteps("./internal/kit/money", "TestAllocate", "")
 
 	assert.Equal(t, []string{"test", "-race", "-run", "TestAllocate", "./internal/kit/money"}, got[0].args)
-	assert.Equal(t, []string{"test", "-race", "./..."}, testSteps("./...", "")[0].args)
+	assert.Equal(t, []string{"test", "-race", "./..."}, testSteps("./...", "", "")[0].args)
+	assert.Equal(t, []string{"test", "-race", "-timeout", "30m", "./..."}, testSteps("./...", "", "30m")[0].args)
 }
 
 func TestCgoIsEnabledExactlyForRaceSteps(t *testing.T) {

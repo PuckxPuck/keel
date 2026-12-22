@@ -267,6 +267,11 @@ func (s *Service) File(ctx context.Context, tx db.Transaction, id ID) (File, err
 	return loadFile(ctx, tx, id, false)
 }
 
+// Files loads the rows of the ids that exist in one query; an id with no row is absent from the result.
+func (s *Service) Files(ctx context.Context, tx db.Transaction, ids []ID) (map[ID]File, error) {
+	return loadFiles(ctx, tx, ids)
+}
+
 // Remove deletes the row in the caller's transaction and the object after it commits. A failed object
 // delete leaves an orphan, which Sweep removes.
 func (s *Service) Remove(ctx context.Context, tx db.Transaction, id ID) error {

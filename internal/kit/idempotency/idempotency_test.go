@@ -48,6 +48,9 @@ type caller struct {
 
 type callerKey struct{}
 
+// leaveKey holds the cancel of a request whose client leaves while the handler runs.
+type leaveKey struct{}
+
 type fromContext struct{}
 
 func (fromContext) Principal(ctx context.Context) (rbac.Principal, bool) {
@@ -60,6 +63,7 @@ var base = time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)
 const (
 	amountBlocks   = 0
 	amountFails    = -1
+	amountGone     = -2
 	amountConflict = 409
 	amountLarge    = 1000
 )
@@ -76,11 +80,15 @@ func TestMiddleware(t *testing.T) {
 			api := httpx.NewAPI(router, httpx.Options{Title: "t", Version: "1", Realm: realm, BasePath: "/" + realm, MaxBodyBytes: 1 << 10})
 			api.UseMiddleware(idempotency.Middleware(api, store, cfg, fromContext{}))
 			httpx.Register(api, huma.Operation{OperationID: "pay", Method: http.MethodPost, Path: "/accounts/{account}/pay", DefaultStatus: http.StatusCreated},
-				func(_ context.Context, in *payInput) (*httpx.One[payment], error) {
+				func(ctx context.Context, in *payInput) (*httpx.One[payment], error) {
 					switch in.Body.Amount {
 					case amountBlocks:
 						close(started)
 						<-release
+					case amountGone:
+						runs.Add(1)
+						ctx.Value(leaveKey{}).(context.CancelFunc)()
+						return nil, ctx.Err()
 					case amountFails:
 						return nil, huma.Error500InternalServerError("boom")
 					case amountConflict:
@@ -126,6 +134,23 @@ func TestMiddleware(t *testing.T) {
 			router.ServeHTTP(rec, req)
 			return rec
 		}
+		// A client that leaves mid-request gets 499, but the change may have committed: a retry is told the
+		// outcome is unknown, never handed the 499 as the final answer.
+		goneKey, goneCtx := "gone-"+ids.New().String(), context.WithValue(clock.WithWall(t.Context(), clock.Fixed(base)), callerKey{}, caller{user: alice, realm: "tenant"})
+		for _, want := range []int{problem.StatusClientClosedRequest, http.StatusConflict} {
+			ctx, cancel := context.WithCancel(goneCtx)
+			ctx = context.WithValue(ctx, leaveKey{}, cancel)
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/tenant/accounts/a1/pay", strings.NewReader(`{"amount":-2}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(idempotency.Header, goneKey)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			cancel()
+			assert.Equal(t, want, rec.Code, rec.Body.String())
+			assert.Empty(t, rec.Header().Get(idempotency.ReplayedHeader))
+		}
+		assert.Equal(t, int64(1), runs.Swap(0), "the retry did not run the change again")
+
 		as := func(u users.ID, realm string) *caller { return &caller{user: u, realm: realm} }
 		key := "pay-" + ids.New().String()
 		first := post(call{who: as(alice, "tenant"), key: key, body: `{"amount": 10}`})

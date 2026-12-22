@@ -12,6 +12,7 @@ import (
 
 	"github.com/PuckxPuck/keel/internal/kit/httpx"
 	"github.com/PuckxPuck/keel/internal/kit/httpx/problem"
+	"github.com/PuckxPuck/keel/internal/kit/logx"
 	"github.com/PuckxPuck/keel/internal/kit/ratelimit"
 )
 
@@ -54,6 +55,16 @@ type Failures struct {
 
 func NewFailures(store FailureStore) *Failures { return &Failures{store: store} }
 
+// ErrCounterUnavailable is a failure counter that could not count, so the attempt is refused (fail
+// closed) with 503 rather than an internal error.
+var ErrCounterUnavailable = errors.New("the attempt counter is unavailable")
+
+// unavailable logs the cause: a mapped 503 is not logged where it is answered.
+func unavailable(ctx context.Context, err error) error {
+	logx.From(ctx).Error("failure counter store failed", "error", err)
+	return fmt.Errorf("%w: %w", ErrCounterUnavailable, err)
+}
+
 // ThrottledError is 429 rate_limited with Retry-After.
 type ThrottledError struct {
 	RetryAfter time.Duration
@@ -75,7 +86,7 @@ func (f *Failures) Attempt(ctx context.Context, limits ...Limit) error {
 	for _, l := range limits {
 		d, err := f.store.Take(ctx, l.Key, l.Rate)
 		if err != nil {
-			return fmt.Errorf("failure counter: %w", err)
+			return unavailable(ctx, err)
 		}
 		if !d.Allowed {
 			if refused == nil {
@@ -108,17 +119,20 @@ func (f *Failures) Succeeded(ctx context.Context, limits ...Limit) error {
 func (f *Failures) Fail(ctx context.Context, l Limit) (reached bool, err error) {
 	d, err := f.store.Take(ctx, l.Key, l.Rate)
 	if err != nil {
-		return false, fmt.Errorf("failure counter: %w", err)
+		return false, unavailable(ctx, err)
 	}
 	return !d.Allowed || d.Remaining == 0, nil
 }
 
-// Mapper answers ThrottledError with 429 rate_limited and a missing session with 401.
+// Mapper answers ThrottledError with 429 rate_limited, a counter that could not count with 503 and a
+// missing session with 401.
 func Mapper(err error) (*problem.Problem, bool) {
 	var t *ThrottledError
 	switch {
 	case errors.As(err, &t):
 		return problem.New(http.StatusTooManyRequests, ratelimit.CodeRateLimited, "too many attempts; retry after the time in Retry-After"), true
+	case errors.Is(err, ErrCounterUnavailable):
+		return problem.New(http.StatusServiceUnavailable, problem.CodeUnavailable, "try again shortly"), true
 	case errors.Is(err, ErrNoSession):
 		return problem.New(http.StatusUnauthorized, CodeUnauthenticated, "sign in to continue"), true
 	}

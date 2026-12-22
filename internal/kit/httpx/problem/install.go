@@ -1,6 +1,7 @@
 package problem
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -74,6 +75,9 @@ func build(ctx huma.Context, status int, msg string, errs []error) *Problem {
 	}
 
 	if status >= http.StatusInternalServerError && status != http.StatusServiceUnavailable {
+		if clientWentAway(ctx, errs) {
+			return New(StatusClientClosedRequest, CodeClientClosed, "the client closed the request")
+		}
 		logCause(ctx, errs)
 		return Internal()
 	}
@@ -110,6 +114,15 @@ func mapError(err error) (*Problem, bool) {
 		}
 	}
 	return nil, false
+}
+
+// clientWentAway is true only when an error is a cancellation and the request's own context was cancelled:
+// a context.Canceled from anywhere else, and every deadline, stays a server error.
+func clientWentAway(ctx huma.Context, errs []error) bool {
+	if ctx == nil || !errors.Is(ctx.Context().Err(), context.Canceled) {
+		return false
+	}
+	return slices.ContainsFunc(errs, func(err error) bool { return errors.Is(err, context.Canceled) })
 }
 
 func logCause(ctx huma.Context, errs []error) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -298,6 +299,105 @@ func TestOffset_DepthCap(t *testing.T) {
 	}
 	_, err := paging.Offset{Page: 0, Limit: 20}.Skip(1000)
 	require.Error(t, err)
+}
+
+// scored selects the items with a score of at least 1 (24 of the 30), as a count or as a page of rows.
+func scored(d db.Dialect, cols ...postgres.Projection) postgres.Statement {
+	where := score.GT_EQ(postgres.Int(1))
+	if d == db.Postgres {
+		return postgres.SELECT(cols[0], cols[1:]...).FROM(pgItems.INNER_JOIN(pgGroups, groupRef.EQ(groupID))).WHERE(where)
+	}
+	return mysql.SELECT(cols[0], cols[1:]...).FROM(myItems.INNER_JOIN(myGroups, groupRef.EQ(groupID))).WHERE(where)
+}
+
+func TestNumbered_CountsEveryMatchAndLinksTheNeighbours(t *testing.T) {
+	testdb.Each(t, func(t *testing.T, e *testdb.Engine) {
+		ctx := t.Context()
+		d := e.Isolated(t)
+		s, err := sorts.Resolve("-createdAt", "")
+		require.NoError(t, err)
+		var cols []postgres.Projection
+		for _, c := range append(append([]postgres.Column{}, itemCols...), groupCols...) {
+			cols = append(cols, c)
+		}
+		read := func(limit, offset int64) ([]joined, error) {
+			var out []joined
+			var err error
+			if d.Dialect() == db.Postgres {
+				err = scored(db.Postgres, cols...).(postgres.SelectStatement).ORDER_BY(s.OrderBy()...).LIMIT(limit).OFFSET(offset).QueryContext(ctx, d.SQL(), &out)
+			} else {
+				err = scored(db.MySQL, cols...).(mysql.SelectStatement).ORDER_BY(s.OrderBy()...).LIMIT(limit).OFFSET(offset).QueryContext(ctx, d.SQL(), &out)
+			}
+			return out, err
+		}
+		count := scored(d.Dialect(), itemID)
+		self := &url.URL{Path: "/items", RawQuery: url.Values{"group": {"north"}, "limit": {"10"}}.Encode()}
+
+		var seen []ids.ID[itemTag]
+		for n := 1; n <= 3; n++ {
+			page, err := paging.ReadNumbered(ctx, d.SQL(), paging.Offset{Page: n, Limit: 10}, count, read)
+			require.NoError(t, err)
+			assert.Equal(t, 24, page.Total)
+			assert.False(t, page.Capped)
+			assert.Equal(t, 3, page.Pages())
+			for _, r := range page.Items {
+				seen = append(seen, r.Item.ID)
+			}
+		}
+		assert.Len(t, seen, 24)
+		unique := map[ids.ID[itemTag]]bool{}
+		for _, id := range seen {
+			unique[id] = true
+		}
+		assert.Len(t, unique, 24, "no row on two pages")
+
+		middle, err := paging.ReadNumbered(ctx, d.SQL(), paging.Offset{Page: 2, Limit: 10}, count, read)
+		require.NoError(t, err)
+		body := middle.List(self).Body
+		require.NotNil(t, body.Meta.Page)
+		require.NotNil(t, body.Meta.Pages)
+		require.NotNil(t, body.Meta.Total)
+		assert.Equal(t, 2, *body.Meta.Page)
+		assert.Equal(t, 3, *body.Meta.Pages)
+		assert.Equal(t, 24, *body.Meta.Total)
+		require.NotNil(t, body.Links.Next)
+		require.NotNil(t, body.Links.Prev)
+		assert.Equal(t, "/items?group=north&limit=10&page=3", *body.Links.Next, "the filters travel with the link")
+		assert.Equal(t, "/items?group=north&limit=10&page=1", *body.Links.Prev)
+
+		last, err := paging.ReadNumbered(ctx, d.SQL(), paging.Offset{Page: 3, Limit: 10}, count, read)
+		require.NoError(t, err)
+		assert.Len(t, last.Items, 4)
+		assert.Nil(t, last.List(self).Body.Links.Next)
+
+		past, err := paging.ReadNumbered(ctx, d.SQL(), paging.Offset{Page: 7, Limit: 10}, count, read)
+		require.NoError(t, err)
+		assert.Empty(t, past.Items)
+		pastBody := past.List(self).Body
+		assert.NotNil(t, pastBody.Data, "an empty page is [], not null")
+		require.NotNil(t, pastBody.Links.Prev)
+		assert.Equal(t, "/items?group=north&limit=10&page=3", *pastBody.Links.Prev, "past the end, prev is the last page")
+
+		_, err = paging.ReadNumbered(ctx, d.SQL(), paging.Offset{Page: paging.MaxDepth/25 + 1, Limit: 25}, count, read)
+		require.ErrorIs(t, err, paging.ErrTooDeep)
+		p, ok := paging.Mapper(err)
+		require.True(t, ok)
+		assert.Equal(t, http.StatusBadRequest, p.Status)
+	})
+}
+
+func TestCappedTotal_StopsCountingAtTheCap(t *testing.T) {
+	testdb.Each(t, func(t *testing.T, e *testdb.Engine) {
+		d := e.Isolated(t)
+		total, capped, err := paging.CappedTotal(t.Context(), d.SQL(), scored(d.Dialect(), itemID), 10)
+		require.NoError(t, err)
+		assert.Equal(t, 10, total)
+		assert.True(t, capped)
+		total, capped, err = paging.CappedTotal(t.Context(), d.SQL(), scored(d.Dialect(), itemID), 24)
+		require.NoError(t, err)
+		assert.Equal(t, 24, total)
+		assert.False(t, capped, "exactly the cap is not capped")
+	})
 }
 
 func FuzzCursor(f *testing.F) {

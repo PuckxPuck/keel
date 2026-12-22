@@ -66,9 +66,17 @@ func (s *SMTP) Send(ctx context.Context, m Message) error {
 	if err := msg.To(m.To...); err != nil {
 		return NotSent(errors.New("mail: a recipient address is invalid"), false)
 	}
+	if m.ReplyTo != "" {
+		if err := msg.ReplyTo(m.ReplyTo); err != nil {
+			return NotSent(fmt.Errorf("mail: reply-to address: %w", err), false)
+		}
+	}
 	msg.Subject(m.Subject)
 	msg.SetMessageIDWithValue(m.MessageID)
 	msg.SetDateWithValue(clock.Wall(ctx).Now())
+	for _, h := range m.Headers {
+		msg.SetGenHeader(gomail.Header(h.Name), h.Value)
+	}
 	msg.SetBodyString(gomail.TypeTextPlain, m.Text)
 	if m.HTML != "" {
 		msg.AddAlternativeString(gomail.TypeTextHTML, m.HTML)

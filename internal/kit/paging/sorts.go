@@ -20,7 +20,7 @@ var (
 	ErrCursorInvalid  = &Error{Code: "cursor_invalid", Detail: "the cursor is not valid; start again from the first page"}
 	ErrCursorMismatch = &Error{Code: "cursor_mismatch", Detail: "the cursor was made for another sort or filter"}
 	ErrUnknownSort    = &Error{Code: "unknown_sort", Detail: "sort is not one of the allowed values"}
-	ErrTooDeep        = &Error{Code: "page_too_deep", Detail: "the page is past the deepest offset allowed; use the cursor instead"}
+	ErrTooDeep        = &Error{Code: "page_too_deep", Detail: "the page is past the deepest offset allowed; narrow the filters"}
 
 	errBadSort = errors.New("paging: a sort needs keys with a column and a value, ending with a not-null unique key")
 )

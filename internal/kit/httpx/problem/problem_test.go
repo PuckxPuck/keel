@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -172,4 +174,100 @@ func TestOversizedStreamedBody_Is413(t *testing.T) {
 
 	assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
 	assert.Contains(t, rec.Body.String(), `"code":"too_large"`)
+}
+
+type logCapture struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+func (c *logCapture) Enabled(context.Context, slog.Level) bool { return true }
+func (c *logCapture) WithAttrs([]slog.Attr) slog.Handler       { return c }
+func (c *logCapture) WithGroup(string) slog.Handler            { return c }
+func (c *logCapture) Handle(_ context.Context, r slog.Record) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.records = append(c.records, r)
+	return nil
+}
+
+func (c *logCapture) levelOf(msg string) (slog.Level, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, r := range c.records {
+		if r.Message == msg {
+			return r.Level, true
+		}
+	}
+	return 0, false
+}
+
+func serveFailing(t *testing.T, clientGone bool, handlerErr error) (*httptest.ResponseRecorder, *logCapture) {
+	t.Helper()
+	problem.Install()
+	logs := &logCapture{}
+	router := httpx.NewRouter()
+	router.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(logx.WithLogger(r.Context(), slog.New(logs))))
+		})
+	})
+	router.Use(httpx.AccessLog())
+	api := httpx.NewAPI(router, httpx.Options{Title: "t", Version: "1"})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	huma.Register(api, huma.Operation{OperationID: "fail", Method: http.MethodGet, Path: "/fail"},
+		func(context.Context, *struct{}) (*struct{}, error) {
+			if clientGone {
+				cancel()
+			}
+			return nil, handlerErr
+		})
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/fail", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec, logs
+}
+
+func TestClientDisconnect_Is499AndNotLoggedAsAnError(t *testing.T) {
+	rec, logs := serveFailing(t, true, fmt.Errorf("begin: %w", context.Canceled))
+
+	assert.Equal(t, problem.StatusClientClosedRequest, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"code":"client_closed_request"`)
+	_, logged := logs.levelOf("unhandled error")
+	assert.False(t, logged)
+	level, ok := logs.levelOf("request")
+	require.True(t, ok)
+	assert.Equal(t, slog.LevelInfo, level)
+}
+
+func TestCancellationWhileTheClientIsStillThere_IsStillAServerError(t *testing.T) {
+	rec, logs := serveFailing(t, false, fmt.Errorf("begin: %w", context.Canceled))
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	level, ok := logs.levelOf("unhandled error")
+	require.True(t, ok)
+	assert.Equal(t, slog.LevelError, level)
+	level, ok = logs.levelOf("request")
+	require.True(t, ok)
+	assert.Equal(t, slog.LevelError, level)
+}
+
+func TestDeadlineExceeded_IsStillAServerErrorEvenWhenTheClientLeft(t *testing.T) {
+	for _, clientGone := range []bool{false, true} {
+		rec, logs := serveFailing(t, clientGone, fmt.Errorf("query: %w", context.DeadlineExceeded))
+
+		assert.Equal(t, http.StatusInternalServerError, rec.Code, "clientGone=%t", clientGone)
+		_, logged := logs.levelOf("unhandled error")
+		assert.True(t, logged, "clientGone=%t", clientGone)
+	}
+}
+
+func TestClientDisconnect_UnrelatedErrorStaysAServerError(t *testing.T) {
+	rec, logs := serveFailing(t, true, errors.New("connection refused"))
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	_, logged := logs.levelOf("unhandled error")
+	assert.True(t, logged)
 }

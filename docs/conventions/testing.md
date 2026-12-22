@@ -15,7 +15,7 @@
 
 ## Database in tests
 - `testdb.Main(m, opts)` in each package's `TestMain` gives the package one database cloned from a template migrated once per run; tests isolate by unique data and run with `t.Parallel()` where they share no rows.
-- `testdb.Isolated(t)` when a test needs its own database (migrations, destructive tests).
+- `testdb.Isolated(t)` when a test needs its own database (migrations, destructive tests). On MySQL it reuses databases earlier tests emptied, so it is cheap; do not hold connections to it past the test.
 - Tests connect as the app role, never the owner, so row-level security applies in tests exactly as in production; on MySQL as a run's user with the app user's production grants. A test that must act beyond them (tampering with the audit log, watching lock waits) takes `e.Owner(t, d)`.
 - No mocks for the database. Fakes are fine for mail (`mail.Recorder`), storage (a temp dir), PDF, and other modules' interfaces.
 
@@ -31,12 +31,12 @@
 - **Feed test** (where feeds exist): a transaction that starts before a read and commits after it still appears in the next page; deletes arrive as tombstones.
 
 ## Fuzz and benchmarks
-- Every parser of outside input has a fuzz target. On PRs only its seed corpus runs, as an ordinary fast test; actual fuzzing (minutes per target) runs nightly.
-- Hot paths have benchmarks. They run on demand (`keel bench`) and nightly, never on every PR.
+- Every parser of outside input has a fuzz target. On PRs only its seed corpus runs, as an ordinary fast test; actual fuzzing (minutes per target) runs weekly.
+- Hot paths have benchmarks. They run on demand (`keel bench`) and weekly, never on every PR.
 
 ## What CI runs
 - Pull requests: lint, govulncheck, and tests on the app's primary engine and current version only, in parallel jobs.
-- Main and nightly: the full database matrix (Postgres 17 and 18, MySQL 8.4 and 9.7 while keel supports both), fuzzing, benchmarks.
+- Main and weekly: the full database matrix (Postgres 17 and 18, MySQL 8.4 and 9.7 while keel supports both), fuzzing, benchmarks.
 - A PR that changes `internal/kit/db` or migrations also runs the full matrix.
 
 ## Time and randomness

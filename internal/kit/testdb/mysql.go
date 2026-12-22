@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/PuckxPuck/keel/internal/kit/clock"
@@ -239,6 +240,79 @@ func (s *myServer) clone(ctx context.Context, template, name string) (err error)
 	}
 	_, err = conn.ExecContext(ctx, "SET FOREIGN_KEY_CHECKS = 1")
 	return err
+}
+
+// reset deletes every row and copies the template's back, in one transaction. A database whose schema is
+// not the template's (a test changed the schema as the owner) is refused, so the caller drops it.
+func (s *myServer) reset(ctx context.Context, template, name string) (err error) {
+	conn, err := s.admin.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	tables, err := s.tables(ctx, conn, template)
+	if err != nil {
+		return err
+	}
+	want, err := s.shape(ctx, conn, template)
+	if err != nil {
+		return err
+	}
+	have, err := s.shape(ctx, conn, name)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(want, have) {
+		return errors.New("the schema differs from the template's")
+	}
+	if _, err := conn.ExecContext(ctx, "SET FOREIGN_KEY_CHECKS = 0"); err != nil {
+		return err
+	}
+	defer func() {
+		if _, restore := conn.ExecContext(context.WithoutCancel(ctx), "SET FOREIGN_KEY_CHECKS = 1"); restore != nil {
+			err = errors.Join(err, restore)
+		}
+	}()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }() // after a commit it does nothing
+	for _, table := range tables {
+		target, source := quoteMy(name)+"."+quoteMy(table), quoteMy(template)+"."+quoteMy(table)
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+target); err != nil { //nolint:gosec // quoted identifiers from information_schema
+			return fmt.Errorf("empty %s: %w", table, err)
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO "+target+" SELECT * FROM "+source); err != nil { //nolint:gosec // quoted identifiers from information_schema
+			return fmt.Errorf("restore %s: %w", table, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// reconnect logs in again to a database reset left behind; its grants are still in place.
+func (s *myServer) reconnect(ctx context.Context, name string) (*db.DB, error) {
+	return s.login(ctx, name, s.user, s.password)
+}
+
+// shape is every column, index and constraint of the schema's tables, sorted, to compare two schemas.
+func (s *myServer) shape(ctx context.Context, conn *sql.Conn, schema string) ([]string, error) {
+	rows, err := conn.QueryContext(ctx, `
+		SELECT CONCAT_WS('|', 'column', table_name, ordinal_position, column_name, column_type, is_nullable, column_default, extra, collation_name)
+		FROM information_schema.columns WHERE table_schema = ? AND table_name <> ?
+		UNION ALL
+		SELECT CONCAT_WS('|', 'index', table_name, index_name, non_unique, seq_in_index, column_name, expression)
+		FROM information_schema.statistics WHERE table_schema = ? AND table_name <> ?
+		UNION ALL
+		SELECT CONCAT_WS('|', 'constraint', table_name, constraint_name, constraint_type)
+		FROM information_schema.table_constraints WHERE table_schema = ? AND table_name <> ?`,
+		schema, readyTable, schema, readyTable, schema, readyTable)
+	if err != nil {
+		return nil, err
+	}
+	out, err := collect(rows)
+	slices.Sort(out)
+	return out, err
 }
 
 func (s *myServer) tables(ctx context.Context, conn *sql.Conn, schema string) ([]string, error) {

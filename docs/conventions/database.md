@@ -134,7 +134,7 @@ func (s *Store) ListInvoices(ctx context.Context, tx db.Tx[db.Plain], f InvoiceF
 - Every allowed sort has an index matching its column order and direction, with `tenant_id` first under tenancy: `(tenant_id, issued_on desc, id desc)`. No test checks it; review it with the migration.
 - `paging.Keyset` renders `(a, id) < ($1, $2)` on Postgres and `a < ? OR (a = ? AND id < ?)` on MySQL, which does not use indexes well for row comparison.
 - Nullable sort columns: the key sets `Nullable` (its value is `paging.Opt(ptr)`), sorts nulls last, and the cursor records whether the last value was null. Their keyset condition is an `OR` expansion on both engines, which indexes serve poorly; prefer not-null columns with a default when null has no meaning.
-- Offset pages (numbered pages only) use the same sorts with `OFFSET`, capped by depth.
+- Numbered pages use the same sorts with `OFFSET`, capped by depth: `paging.ReadNumbered` counts and reads one page, `paging.Convert` maps it, `page.List(self)` is the envelope.
 - Capped totals: `paging.CappedTotal(ctx, tx.Q(), SELECT(Invoices.ID).FROM(Invoices).WHERE(where), 10000)` counts over a `LIMIT 10001` subquery.
 
 ## Change feeds

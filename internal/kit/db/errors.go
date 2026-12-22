@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"strings"
 
 	"github.com/go-jet/jet/v2/qrm"
 	"github.com/go-sql-driver/mysql"
@@ -28,6 +29,21 @@ const (
 
 func IsUniqueViolation(err error) bool {
 	return pgCode(err) == pgUniqueViolation || myNumber(err) == myDuplicateEntry
+}
+
+// IsUniqueViolationOn reports a unique violation of the named constraint or unique index, so a table with
+// several unique keys can tell them apart.
+func IsUniqueViolationOn(err error, name string) bool {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == pgUniqueViolation && pgErr.ConstraintName == name
+	}
+	var myErr *mysql.MySQLError
+	if errors.As(err, &myErr) && myErr.Number == myDuplicateEntry {
+		// MySQL names the key last: 'table.key' since 8.0.19, 'key' before.
+		return strings.HasSuffix(myErr.Message, "."+name+"'") || strings.HasSuffix(myErr.Message, " '"+name+"'")
+	}
+	return false
 }
 
 func IsForeignKeyViolation(err error) bool {

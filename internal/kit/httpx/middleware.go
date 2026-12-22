@@ -137,13 +137,18 @@ func SecurityHeaders(hsts bool) func(http.Handler) http.Handler {
 	}
 }
 
-// CrossOrigin refuses cross-site unsafe requests (Sec-Fetch-Site, then Origin against Host) unless the origin is trusted.
-func CrossOrigin(trusted ...string) (func(http.Handler) http.Handler, error) {
+// CrossOrigin refuses cross-site unsafe requests (Sec-Fetch-Site, then Origin against Host) unless the origin is
+// trusted or the request matches a bypass pattern ("POST /path", as http.ServeMux reads it): a route another site
+// posts to by design, which must protect itself.
+func CrossOrigin(trusted []string, bypass ...string) (func(http.Handler) http.Handler, error) {
 	cop := http.NewCrossOriginProtection()
 	for _, origin := range trusted {
 		if err := cop.AddTrustedOrigin(origin); err != nil {
 			return nil, fmt.Errorf("trusted origin %q: %w", origin, err)
 		}
+	}
+	for _, pattern := range bypass {
+		cop.AddInsecureBypassPattern(pattern)
 	}
 	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		problem.Write(w, r, problem.New(http.StatusForbidden, "cross_origin_blocked", "cross-origin request refused"))

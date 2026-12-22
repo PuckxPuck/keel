@@ -187,6 +187,50 @@ func (s *Service) Enrolled(ctx context.Context, tx db.Transaction, userID users.
 	return found && row.confirmedAt != nil, err
 }
 
+// EnrolledAmong is which of ids have a confirmed authenticator.
+func (s *Service) EnrolledAmong(ctx context.Context, tx db.Transaction, ids []users.ID) (map[users.ID]bool, error) {
+	out := make(map[users.ID]bool, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	q := "SELECT user_id FROM mfa_totp WHERE confirmed_at IS NOT NULL AND user_id IN (?" + strings.Repeat(", ?", len(ids)-1) + ")"
+	rows, err := tx.Q().QueryContext(ctx, db.Rebind(tx.Dialect(), q), args...)
+	if err != nil {
+		return nil, fmt.Errorf("load enrolments: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[users.ID(id)] = true
+	}
+	return out, rows.Err()
+}
+
+// Reset removes the user's confirmed authenticator and every recovery code, so their next sign-in enrols
+// again. It records nothing: the caller audits who reset it and why, in the same transaction.
+func (s *Service) Reset(ctx context.Context, tx db.Transaction, userID users.ID) error {
+	row, found, err := loadForUpdate(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
+	if !found || row.confirmedAt == nil {
+		return ErrNotEnrolled
+	}
+	for _, q := range []string{"DELETE FROM mfa_recovery_codes WHERE user_id = ?", "DELETE FROM mfa_totp WHERE user_id = ?"} {
+		if _, err := tx.Q().ExecContext(ctx, db.Rebind(tx.Dialect(), q), userID); err != nil {
+			return fmt.Errorf("reset second factor: %w", err)
+		}
+	}
+	return nil
+}
+
 // check accepts a code for the current step or one either side, newer than the last step used, then
 // stores its step. A secret opened with an older key is sealed again with the newest.
 func (s *Service) check(ctx context.Context, tx db.Transaction, userID users.ID, row secretRow, code string) error {

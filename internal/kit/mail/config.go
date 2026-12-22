@@ -33,6 +33,7 @@ const (
 type Config struct {
 	Driver     Driver        `env:"DRIVER" envDefault:"log"`
 	From       string        `env:"FROM"`
+	ReplyTo    string        `env:"REPLY_TO"`
 	SMTP       SMTPConfig    `envPrefix:"SMTP_"`
 	RetainBody time.Duration `env:"RETAIN_BODY" envDefault:"72h"`
 	RetainLog  time.Duration `env:"RETAIN_LOG" envDefault:"720h"`
@@ -62,6 +63,11 @@ func (c Config) Validate(prod bool) error {
 	if c.From != "" || c.Driver == DriverSMTP {
 		if _, err := mail.ParseAddress(c.From); err != nil {
 			errs = append(errs, errors.New("mail from must be an address such as App <no-reply@example.com>"))
+		}
+	}
+	if c.ReplyTo != "" {
+		if _, err := mail.ParseAddress(c.ReplyTo); err != nil {
+			errs = append(errs, errors.New("mail reply-to must be an address such as reservations@example.com"))
 		}
 	}
 	if c.RetainBody < time.Hour || c.RetainLog < c.RetainBody {
